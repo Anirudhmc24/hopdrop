@@ -69,6 +69,15 @@ object Protocol {
     }
 }
 
+/** How the sending phone made its Wi-Fi link, so the other one knows how to look for it. */
+enum class LinkKind(val code: String) {
+    Direct5("5"), Direct2("2"), Hotspot("h");
+
+    companion object {
+        fun of(code: String) = entries.find { it.code == code }
+    }
+}
+
 /** Everything the other Android phone needs to join, carried in one QR code. */
 data class Invite(
     val ssid: String,
@@ -76,29 +85,31 @@ data class Invite(
     val host: String,
     val port: Int,
     val token: String,
+    val kind: LinkKind,
 ) {
     val baseUrl get() = "http://$host:$port/$token"
 
-    fun toQr(): String = PREFIX + listOf(ssid, passphrase, host, port.toString(), token)
+    fun toQr(): String = PREFIX + listOf(ssid, passphrase, host, port.toString(), token, kind.code)
         .joinToString("&") { Protocol.encode(it) }
 
     /** The standard Wi-Fi QR format that the iPhone camera understands. */
     fun toWifiQr(): String = "WIFI:T:WPA;S:${escapeWifi(ssid)};P:${escapeWifi(passphrase)};;"
 
     companion object {
-        private const val PREFIX = "hopdrop:1?"
+        private const val PREFIX = "hopdrop:2?"
 
         fun parse(text: String): Invite? {
             if (!text.startsWith(PREFIX)) return null
             return try {
                 val p = text.removePrefix(PREFIX).split('&').map { Protocol.decode(it) }
-                if (p.size != 5) return null
+                if (p.size != 6) return null
+                val kind = LinkKind.of(p[5]) ?: return null
                 // Only ever connect to a private address on the direct link.
                 if (!Regex("""(192\.168|10\.\d{1,3}|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}""").matches(p[2])) return null
                 if (!Regex("[a-z0-9]{8,64}").matches(p[4])) return null
                 val port = p[3].toInt()
                 if (port !in 1..65535 || p[1].length !in 8..63) return null
-                Invite(p[0], p[1], p[2], port, p[4])
+                Invite(p[0], p[1], p[2], port, p[4], kind)
             } catch (e: IllegalArgumentException) {
                 null
             }

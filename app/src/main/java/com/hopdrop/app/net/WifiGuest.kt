@@ -9,6 +9,7 @@ import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.net.wifi.p2p.WifiP2pConfig
 import com.hopdrop.app.core.Invite
+import com.hopdrop.app.core.LinkKind
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -26,18 +27,35 @@ class WifiGuest(private val context: Context) {
     @Volatile private var network: Network? = null
     @Volatile private var direct = false
 
-    /** First tries the normal Wi-Fi route, which shows Android's own "Connect" prompt. */
+    /**
+     * Wi-Fi Direct links are joined the Wi-Fi Direct way first, because the normal
+     * search prompt hides them on many phones. The prompt is used for hotspots.
+     */
     suspend fun join(invite: Invite): Boolean {
-        requireWifi()
+        val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
+        if (!wifi.isWifiEnabled) throw IOException("Turn on Wi-Fi, then scan again.")
+        if (invite.kind == LinkKind.Direct5 && !wifi.is5GHzBandSupported) {
+            throw IOException("This phone can't use the faster 5 GHz link. $USE_HOTSPOT")
+        }
+        if (invite.kind != LinkKind.Hotspot) {
+            if (joinDirect(invite)) return true
+            closeDirect()
+        }
+        return joinWithPrompt(invite)
+    }
+
+    private suspend fun joinWithPrompt(invite: Invite): Boolean {
         val result = CompletableDeferred<Boolean>()
         request(invite, result)
         return result.await()
     }
 
-    /** A second route, for phones whose prompt never finds the other phone. */
-    suspend fun joinDirect(invite: Invite): Boolean {
-        requireWifi()
-        val link = P2p(context)
+    private suspend fun joinDirect(invite: Invite): Boolean {
+        val link = try {
+            P2p(context)
+        } catch (e: IOException) {
+            return false
+        }
         synchronized(lock) { p2p = link }
         link.removeGroup()
         val config = WifiP2pConfig.Builder()
@@ -45,7 +63,7 @@ class WifiGuest(private val context: Context) {
             .setPassphrase(invite.passphrase)
             .build()
         if (!link.connect(config)) return false
-        val joined = withTimeoutOrNull(30_000) {
+        val joined = withTimeoutOrNull(20_000) {
             while (true) {
                 val info = link.connectionInfo()
                 if (info != null && info.groupFormed && !info.isGroupOwner) break
@@ -58,9 +76,10 @@ class WifiGuest(private val context: Context) {
         return joined
     }
 
-    private fun requireWifi() {
-        val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
-        if (!wifi.isWifiEnabled) throw IOException("Turn on Wi-Fi, then scan again.")
+    private suspend fun closeDirect() {
+        val link = synchronized(lock) { p2p.also { p2p = null } }
+        link?.removeGroup()
+        link?.close()
     }
 
     private fun request(invite: Invite, result: CompletableDeferred<Boolean>?) {
@@ -106,16 +125,18 @@ class WifiGuest(private val context: Context) {
     }
 
     suspend fun leave() {
-        val link = synchronized(lock) {
+        synchronized(lock) {
             left = true
             callback?.let { connectivity.unregister(it) }
             callback = null
-            p2p.also { p2p = null }
         }
         network = null
         direct = false
-        link?.removeGroup()
-        link?.close()
+        closeDirect()
+    }
+
+    companion object {
+        const val USE_HOTSPOT = "On the other phone, tap Use hotspot mode, then scan its new code."
     }
 
     private fun ConnectivityManager.unregister(callback: ConnectivityManager.NetworkCallback) = try {

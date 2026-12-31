@@ -5,6 +5,7 @@ import android.os.Build
 import com.hopdrop.app.core.CancelledException
 import com.hopdrop.app.core.Downloader
 import com.hopdrop.app.core.Invite
+import com.hopdrop.app.core.LinkKind
 import com.hopdrop.app.core.ShareServer
 import com.hopdrop.app.core.SharedFile
 import com.hopdrop.app.core.StorageException
@@ -12,6 +13,9 @@ import com.hopdrop.app.media.MediaSaver
 import com.hopdrop.app.media.MediaSource
 import com.hopdrop.app.media.NoFiles
 import com.hopdrop.app.media.Picked
+import com.hopdrop.app.net.HotspotHost
+import com.hopdrop.app.net.Link
+import com.hopdrop.app.net.LinkHost
 import com.hopdrop.app.net.WifiGuest
 import com.hopdrop.app.net.WifiHost
 import kotlinx.coroutines.CancellationException
@@ -67,15 +71,20 @@ object Session {
     val state: StateFlow<SessionState> = mutable
     private var job: Job? = null
     private var cancelled = AtomicBoolean(false)
+    @Volatile private var lastPicked: List<Picked> = emptyList()
+
+    /** Offers the same files again over a real hotspot, with a new code. */
+    fun switchToHotspot(context: Context) = host(context, lastPicked, hotspot = true)
 
     /** Opens the link and offers [picked]. An empty list means "receive from an iPhone". */
-    fun host(context: Context, picked: List<Picked>) = launch(context, Phase.Preparing) { app, _ ->
+    fun host(context: Context, picked: List<Picked>, hotspot: Boolean = false) = launch(context, Phase.Preparing) { app, _ ->
+        lastPicked = picked
         val source = if (picked.isEmpty()) NoFiles else MediaSource(app, picked)
         val skipped = (source as? MediaSource)?.skipped.orEmpty()
         if (picked.isNotEmpty() && source.files.isEmpty()) {
             throw IOException("Those files could not be opened. If they are in the cloud, download them first.")
         }
-        val wifi = WifiHost(app)
+        val wifi: LinkHost = if (hotspot) HotspotHost(app) else WifiHost(app)
         var server: ShareServer? = null
         try {
             val link = wifi.start()
@@ -100,7 +109,7 @@ object Session {
             mutable.update {
                 it.copy(
                     phase = Phase.Hosting,
-                    invite = Invite(link.ssid, link.passphrase, link.address.hostAddress.orEmpty(), running.port, token),
+                    invite = Invite(link.ssid, link.passphrase, link.address.hostAddress.orEmpty(), running.port, token, link.kind),
                     is5GHz = link.is5GHz,
                     offered = source.files.size,
                     totalBytes = source.files.sumOf { f -> f.size },
@@ -117,7 +126,7 @@ object Session {
     }
 
     /** The address can take a moment to appear on the new Wi-Fi interface. */
-    private suspend fun bind(server: ShareServer, link: WifiHost.Link) {
+    private suspend fun bind(server: ShareServer, link: Link) {
         repeat(20) { attempt ->
             try {
                 // A fixed port keeps the address easy to type. Fall back if another app has it.
@@ -130,15 +139,16 @@ object Session {
         throw IOException("Could not start sharing. Please try again.")
     }
 
-    fun receive(context: Context, invite: Invite, direct: Boolean = false, only: Set<Int> = emptySet()) = launch(context, Phase.Joining) session@{ app, stop ->
+    fun receive(context: Context, invite: Invite, only: Set<Int> = emptySet()) = launch(context, Phase.Joining) session@{ app, stop ->
         val wifi = WifiGuest(app)
         try {
-            val joined = if (direct) wifi.joinDirect(invite) else wifi.join(invite)
+            val joined = wifi.join(invite)
             if (!joined) {
                 mutable.update {
                     it.copy(
                         phase = Phase.Failed,
-                        message = "Could not join the other phone. Keep both phones close and the code open on the other one.",
+                        message = if (invite.kind == LinkKind.Hotspot) "Could not find the other phone. Keep both phones close, with the code still open on the other one."
+                        else "Could not find the other phone. ${WifiGuest.USE_HOTSPOT}",
                         retryInvite = invite,
                     )
                 }

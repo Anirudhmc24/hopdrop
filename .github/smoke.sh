@@ -1,25 +1,35 @@
 #!/bin/bash
-# Installs the app on an emulator, opens the iPhone flow and loads the page.
-say() { echo "::notice title=$1::$(echo "$2" | tr '\n' ' ' | cut -c1-900)"; }
-screen() { adb shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; adb shell cat /sdcard/u.xml; }
-texts() { screen | grep -o 'text="[^"]*"' | sed 's/text="//;s/"$//' | grep . | tr '\n' '|'; }
-tap() {
-  local b; b=$(screen | tr '>' '\n' | grep -F "text=\"$1" | grep -o 'bounds="[^"]*"' | head -1 | grep -o '[0-9]*' | tr '\n' ' ')
-  set -- $b; [ $# -eq 4 ] && adb shell input tap $((($1+$3)/2)) $((($2+$4)/2))
+# Sends a 30 MB file between two emulators, over Wi-Fi Direct and then over a hotspot.
+say() { echo "::notice title=$1::$(echo "$2" | tr '\n' '~' | cut -c1-1500)"; }
+A="adb -s emulator-5554"; B="adb -s emulator-5556"; APK=app/build/outputs/apk/debug/app-debug.apk
+$ANDROID_HOME/emulator/emulator -avd test -port 5556 -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -read-only >/tmp/second.log 2>&1 &
+timeout 300 $B wait-for-device
+for i in $(seq 1 100); do [ "$($B shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break; sleep 3; done
+sleep 20; say devices "$(adb devices)"
+for d in "$A" "$B"; do $d install -g $APK; $d shell svc wifi enable; $d shell cmd location set-location-enabled true; done
+sleep 8
+log() { $1 logcat -d -s HopdropTest:I | grep HopdropTest | sed 's/.*HopdropTest: //' | tail -${2:-8}; }
+round() {
+  $A logcat -c; $B logcat -c
+  $A shell am start -n com.hopdrop.app/.TestActivity --ez hotspot $2 >/dev/null
+  local q=""; for i in $(seq 1 40); do q=$(log "$A" 3 | grep -o 'QR\[hopdrop[^]]*' | tail -1 | cut -c4-); [ -n "$q" ] && break; sleep 1; done
+  say "$1-host" "$(log "$A")"
+  [ -z "$q" ] && return
+  $B shell "am start -n com.hopdrop.app/.TestActivity --es invite '$q'" >/dev/null
+  for i in $(seq 1 60); do
+    # Approve Android's own "Connect" prompt when it shows up.
+    if [ $2 = true ] || [ $i -gt 22 ]; then
+      $B shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; X=$($B shell cat /sdcard/u.xml | tr '>' '\n')
+      b=$(echo "$X" | grep -iE 'text="(connect)"' | grep -o 'bounds="[^"]*"' | head -1 | grep -o '[0-9]*' | tr '\n' ' ')
+      set -- "$1" "$2" $b; [ $# -eq 6 ] && $B shell input tap $((($3+$5)/2)) $((($4+$6)/2))
+      set -- "$1" "$2"
+    fi
+    log "$B" 1 | grep -qE '^(Finished|Failed)' && break; sleep 1
+  done
+  say "$1-guest" "$(log "$B" 12)"
+  say "$1-guest-screen" "$(echo "$X" | grep -o 'text="[^"]*"' | grep -v '""')"
+  for d in "$A" "$B"; do say "$1-crash" "$($d logcat -d -b crash | tail -8)"; $d shell am force-stop com.hopdrop.app; done
+  sleep 5
 }
-adb install -g app/build/outputs/apk/release/app-release.apk
-adb shell svc wifi enable; adb logcat -c
-adb shell am start -W -n com.hopdrop.app/.ui.MainActivity; sleep 8
-say home "$(texts)"
-tap "Receive from iPhone"; sleep 2; say after-tap "$(texts)"
-sleep 28; say hosting "$(texts)"
-tap "It has joined"; sleep 3; T=$(texts); say step2 "$T"
-URL=$(echo "$T" | grep -o 'http://[0-9.]*:[0-9]*/[a-z0-9]*' | head -1)
-[ -n "$URL" ] && say page "$(adb shell curl -s -m 10 -i "$URL/" | head -c 700)" && sleep 2 && say after-page "$(texts)"
-adb shell am force-stop com.hopdrop.app
-adb shell am start -W -n com.hopdrop.app/.ui.MainActivity; sleep 5
-tap "Receive from Android"; sleep 6; say scanner "$(adb shell dumpsys activity activities | grep -m1 -i resumedActivity) $(texts)"
-adb shell input keyevent BACK; sleep 2
-tap "Send photos"; sleep 5; say picker "$(texts)"
-say p2p-feature "$(adb shell pm list features | grep -i direct)"
-say crashes "none-unless-listed: $(adb logcat -d -b crash | tail -12)"
+round direct false
+round hotspot true

@@ -47,6 +47,7 @@ import com.hopdrop.app.Session
 import com.hopdrop.app.SessionState
 import com.hopdrop.app.core.BrowserPage
 import com.hopdrop.app.core.Invite
+import com.hopdrop.app.core.LinkKind
 import com.hopdrop.app.media.Picked
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -193,7 +194,7 @@ private fun LiveScreen(state: SessionState, forIphone: Boolean) {
         when (state.phase) {
             Phase.Idle -> Unit
             Phase.Preparing -> Waiting("Creating a private Wi-Fi link")
-            Phase.Joining -> Waiting("Joining the other phone. If Android asks, tap Connect.")
+            Phase.Joining -> Waiting("Joining the other phone. This can take up to a minute. If Android asks, tap Connect.")
             Phase.Hosting -> Hosting(state, forIphone)
             Phase.Receiving -> Receiving(state)
             Phase.Finished -> Finished(state)
@@ -202,9 +203,9 @@ private fun LiveScreen(state: SessionState, forIphone: Boolean) {
         val invite = state.retryInvite
         if (invite != null) {
             Button(
-                onClick = { Session.receive(context, invite, direct = state.phase == Phase.Failed, only = state.retryIds) },
+                onClick = { Session.receive(context, invite, only = state.retryIds) },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-            ) { Text(if (state.phase == Phase.Failed) "Try another way" else "Get the missing files") }
+            ) { Text(if (state.phase == Phase.Failed) "Try the same code again" else "Get the missing files") }
         }
         OutlinedButton(
             onClick = { if (busy) confirmStop = true else Session.stop() },
@@ -291,7 +292,15 @@ private fun Hosting(state: SessionState, forIphone: Boolean) {
         QrCode(invite.toQr(), "Hopdrop code")
         Text("The normal camera app cannot open this code. For a phone without Hopdrop, use the iPhone tab.", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    if (!state.is5GHz) {
+    if (invite.kind == LinkKind.Hotspot) {
+        Text("Hotspot mode is on: ${invite.ssid}. It is easier to find but can be slower for large videos.", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    } else if (state.sentBytes == 0L && state.receivedBytes == 0L) {
+        val context = LocalContext.current
+        OutlinedButton(onClick = { Session.switchToHotspot(context) }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+            Text("Can't connect? Use hotspot mode")
+        }
+    }
+    if (!state.is5GHz && invite.kind != LinkKind.Hotspot) {
         Text("This link uses the slower 2.4 GHz band, so large videos will take longer.", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (state.sentBytes > 0) {

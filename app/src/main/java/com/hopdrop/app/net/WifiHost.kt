@@ -8,6 +8,7 @@ import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
+import com.hopdrop.app.core.LinkKind
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -16,14 +17,20 @@ import java.net.InetAddress
 import java.security.SecureRandom
 import kotlin.coroutines.resume
 
+data class Link(val ssid: String, val passphrase: String, val address: InetAddress, val is5GHz: Boolean, val kind: LinkKind)
+
+/** One way of making a private Wi-Fi link that other phones can join. */
+interface LinkHost {
+    suspend fun start(): Link
+    suspend fun stop()
+}
+
 /** Creates the private Wi-Fi link that the other phone joins. */
 @SuppressLint("MissingPermission") // The screens ask for permission first.
-class WifiHost(private val context: Context) {
-    data class Link(val ssid: String, val passphrase: String, val address: InetAddress, val is5GHz: Boolean)
-
+class WifiHost(private val context: Context) : LinkHost {
     private val p2p = P2p(context)
 
-    suspend fun start(): Link {
+    override suspend fun start(): Link {
         if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)) {
             throw IOException("This phone does not support Wi-Fi Direct.")
         }
@@ -60,13 +67,15 @@ class WifiHost(private val context: Context) {
             val group = p2p.groupInfo()
             val address = info?.groupOwnerAddress
             if (info != null && info.groupFormed && info.isGroupOwner && address != null && group != null) {
-                return Link(group.networkName ?: ssid, group.passphrase ?: passphrase, address, group.frequency >= 5000)
+                val fast = group.frequency >= 5000
+                return Link(group.networkName ?: ssid, group.passphrase ?: passphrase, address, fast,
+                    if (fast) LinkKind.Direct5 else LinkKind.Direct2)
             }
             delay(250)
         }
     }
 
-    suspend fun stop() {
+    override suspend fun stop() {
         p2p.removeGroup()
         p2p.close()
     }

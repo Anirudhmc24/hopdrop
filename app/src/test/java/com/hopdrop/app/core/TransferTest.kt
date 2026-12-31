@@ -176,7 +176,7 @@ class TransferTest {
     }
 
     @Test fun inviteRoundTrip() {
-        val i = Invite("DIRECT-ab-Hop drop;", "pass&word1", "192.168.49.1", 40123, token)
+        val i = Invite("DIRECT-ab-Hop drop;", "pass&word1", "192.168.49.1", 40123, token, LinkKind.Direct5)
         assertEquals(i, Invite.parse(i.toQr()))
         assertEquals("""WIFI:T:WPA;S:DIRECT-ab-Hop drop\;;P:pass&word1;;""", i.toWifiQr())
         assertNull(Invite.parse("https://example.com"))
