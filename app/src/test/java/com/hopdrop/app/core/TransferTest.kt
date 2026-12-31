@@ -179,6 +179,8 @@ class TransferTest {
         val i = Invite("DIRECT-ab-Hop drop;", "pass&word1", "192.168.49.1", 40123, token, LinkKind.Direct5)
         assertEquals(i, Invite.parse(i.toQr()))
         assertEquals("""WIFI:T:WPA;S:DIRECT-ab-Hop drop\;;P:pass&word1;;""", i.toWifiQr())
+        val old = "hopdrop:1?DIRECT-ab-Hopdrop&passw0rd1234&192.168.49.1&40123&abcdefghjkmnpqrstuvw"
+        assertEquals("DIRECT-ab-Hopdrop", Invite.parse(old)?.ssid)
         assertNull(Invite.parse("https://example.com"))
         assertNull(Invite.parse(i.copy(host = "8.8.8.8").toQr()))
     }

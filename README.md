@@ -8,7 +8,7 @@ Sends original photos, videos and files from one phone to another over a private
 2. Open **Actions > Build APK** and wait for the run to finish.
 3. Download **Hopdrop-apk**, unzip it and install `app-release.apk`. Android asks you to allow installs from your browser.
 
-Each cloud build is signed with a new test key, so uninstall the old version before installing a newer build.
+Cloud builds reuse one test key, so a new build normally installs over the old one. If Android says the app was not installed, uninstall the old version first.
 
 ## Build in Android Studio
 

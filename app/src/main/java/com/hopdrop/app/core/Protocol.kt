@@ -97,13 +97,20 @@ data class Invite(
 
     companion object {
         private const val PREFIX = "hopdrop:2?"
+        private const val OLD_PREFIX = "hopdrop:1?"
 
-        fun parse(text: String): Invite? {
-            if (!text.startsWith(PREFIX)) return null
+        /** True for any Hopdrop code, even one this version cannot use. */
+        fun looksLikeHopdrop(text: String) = text.trim().startsWith("hopdrop:")
+
+        fun parse(raw: String): Invite? {
+            val text = raw.trim()
+            // Codes from version 1.1 and older do not say what kind of link they use.
+            val old = text.startsWith(OLD_PREFIX)
+            if (!old && !text.startsWith(PREFIX)) return null
             return try {
-                val p = text.removePrefix(PREFIX).split('&').map { Protocol.decode(it) }
-                if (p.size != 6) return null
-                val kind = LinkKind.of(p[5]) ?: return null
+                val p = text.substringAfter('?').split('&').map { Protocol.decode(it) }
+                if (p.size != if (old) 5 else 6) return null
+                val kind = if (old) LinkKind.Direct2 else LinkKind.of(p[5]) ?: return null
                 // Only ever connect to a private address on the direct link.
                 if (!Regex("""(192\.168|10\.\d{1,3}|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}""").matches(p[2])) return null
                 if (!Regex("[a-z0-9]{8,64}").matches(p[4])) return null

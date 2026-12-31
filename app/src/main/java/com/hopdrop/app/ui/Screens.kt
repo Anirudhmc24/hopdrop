@@ -69,7 +69,9 @@ fun HopdropApp(state: SessionState) {
             if (invite != null) Session.receive(context, invite)
             else notice = Notice(if (text.startsWith("WIFI:") || text.startsWith("http://")) {
                 "That code is for iPhones. On the other phone, open the Android tab and scan the code there."
-            } else "That is not a Hopdrop code. On the other phone, tap Send and use the code it shows.", "OK") {}
+            } else if (Invite.looksLikeHopdrop(text)) {
+                "The phones have different versions of Hopdrop. Install the same version on both. The version is at the bottom of the first screen."
+            } else "That is not a Hopdrop code. It says: ${text.take(60)}", "OK") {}
         }
     }
     val askWifi = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -176,6 +178,9 @@ private fun HomeScreen(onSend: () -> Unit, onReceive: () -> Unit, onFromIphone: 
         OutlinedButton(onFromIphone, Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
             Text("Receive from iPhone", style = MaterialTheme.typography.titleMedium)
         }
+        val context = LocalContext.current
+        val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
+        Text("Version $version. Use the same version on both phones.", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
