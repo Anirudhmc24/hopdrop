@@ -1,0 +1,40 @@
+# Hopdrop
+
+Sends original photos, videos and files from one phone to another over a private Wi-Fi link. No internet needed.
+
+## Get the APK without a computer
+
+1. Put this project in a GitHub repository. `.github` must be at the top level.
+2. Open **Actions > Build APK** and wait for the run to finish.
+3. Download **Hopdrop-apk**, unzip it and install `app-release.apk`. Android asks you to allow installs from your browser.
+
+Each cloud build is signed with a new test key, so uninstall the old version before installing a newer build.
+
+## Build in Android Studio
+
+Open the folder, let it sync, connect a phone and press Run.
+
+## Use it
+
+- **Android to Android:** one phone taps *Send* and chooses files. The other taps *Receive from Android* and scans the code.
+- **Android to iPhone:** tap *Send*, choose files and open the *iPhone* tab. On the iPhone, scan the first code to join Wi-Fi and the second to open the page.
+- **iPhone to Android:** tap *Receive from iPhone* on the Android phone, scan both codes, then choose files on the page.
+
+## Where things are
+
+| Folder | What it does |
+|---|---|
+| `core` | Transfer engine and iPhone page. Plain Kotlin with tests. |
+| `net` | Creates and joins the Wi-Fi link. |
+| `media` | Reads originals and saves to the gallery. |
+| `ui` | Screens. |
+
+Run the engine tests with `./gradlew testDebugUnitTest`.
+
+## Known limits
+
+- Android 10 or newer.
+- Android downloads are verified with SHA-256. Browser transfers are not, because browsers only allow that on HTTPS pages.
+- If the receiving app is closed mid-file, that file starts again. Dropped connections resume by themselves.
+- The iPhone photo picker may convert files. Choosing them from the Files app avoids this.
+- Before publishing on Google Play, add your own signing key, raise `targetSdk` to Play's current minimum and complete the photo access declaration.

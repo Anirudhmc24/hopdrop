@@ -1,0 +1,252 @@
+package com.hopdrop.app
+
+import android.content.Context
+import android.os.Build
+import com.hopdrop.app.core.CancelledException
+import com.hopdrop.app.core.Downloader
+import com.hopdrop.app.core.Invite
+import com.hopdrop.app.core.ShareServer
+import com.hopdrop.app.core.SharedFile
+import com.hopdrop.app.core.StorageException
+import com.hopdrop.app.media.MediaSaver
+import com.hopdrop.app.media.MediaSource
+import com.hopdrop.app.media.NoFiles
+import com.hopdrop.app.media.Picked
+import com.hopdrop.app.net.WifiGuest
+import com.hopdrop.app.net.WifiHost
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+enum class Phase { Idle, Preparing, Hosting, Joining, Receiving, Finished, Failed }
+
+data class SessionState(
+    val phase: Phase = Phase.Idle,
+    val message: String = "",
+    val invite: Invite? = null,
+    val is5GHz: Boolean = true,
+    val offered: Int = 0,
+    val skipped: List<String> = emptyList(),
+    val sentFiles: Int = 0,
+    val sentBytes: Long = 0,
+    val receivedFiles: Int = 0,
+    val receivedBytes: Long = 0,
+    val totalFiles: Int = 0,
+    val totalBytes: Long = 0,
+    val bytesPerSecond: Long = 0,
+    val failed: List<String> = emptyList(),
+    /** Set when trying again with the same code is worth offering. */
+    val retryInvite: Invite? = null,
+    /** The files still missing, or empty for all of them. */
+    val retryIds: Set<Int> = emptySet(),
+)
+
+/** The one transfer session. It outlives the screen, so rotating or leaving the app is safe. */
+object Session {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mutable = MutableStateFlow(SessionState())
+    val state: StateFlow<SessionState> = mutable
+    private var job: Job? = null
+    private var cancelled = AtomicBoolean(false)
+
+    /** Opens the link and offers [picked]. An empty list means "receive from an iPhone". */
+    fun host(context: Context, picked: List<Picked>) = launch(context, Phase.Preparing) { app, _ ->
+        val source = if (picked.isEmpty()) NoFiles else MediaSource(app, picked)
+        val skipped = (source as? MediaSource)?.skipped.orEmpty()
+        if (picked.isNotEmpty() && source.files.isEmpty()) {
+            throw IOException("Those files could not be opened. If they are in the cloud, download them first.")
+        }
+        val wifi = WifiHost(app)
+        var server: ShareServer? = null
+        try {
+            val link = wifi.start()
+            val sent = AtomicLong()
+            val received = AtomicLong()
+            val sentIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+            val token = WifiHost.randomText(20)
+            val running = ShareServer(source, MediaSaver(app), token, Build.MODEL, object : ShareServer.Listener {
+                override fun onBytesSent(count: Int) { sent.addAndGet(count.toLong()) }
+                override fun onBytesReceived(count: Int) { received.addAndGet(count.toLong()) }
+                override fun onFileSent(file: SharedFile) {
+                    if (sentIds.add(file.id)) mutable.update { it.copy(sentFiles = sentIds.size) }
+                }
+                override fun onUploadFinished(name: String, ok: Boolean) = mutable.update {
+                    if (ok) it.copy(receivedFiles = it.receivedFiles + 1) else it.copy(failed = it.failed + name)
+                }
+            })
+            server = running
+            bind(running, link)
+            mutable.update {
+                it.copy(
+                    phase = Phase.Hosting,
+                    invite = Invite(link.ssid, link.passphrase, link.address.hostAddress.orEmpty(), running.port, token),
+                    is5GHz = link.is5GHz,
+                    offered = source.files.size,
+                    totalBytes = source.files.sumOf { f -> f.size },
+                    skipped = skipped,
+                )
+            }
+            meter({ sent.get() + received.get() }) { speed ->
+                copy(sentBytes = sent.get(), receivedBytes = received.get(), bytesPerSecond = speed)
+            }
+        } finally {
+            server?.stop()
+            withContext(NonCancellable) { wifi.stop() }
+        }
+    }
+
+    /** The address can take a moment to appear on the new Wi-Fi interface. */
+    private suspend fun bind(server: ShareServer, link: WifiHost.Link) {
+        repeat(20) {
+            try {
+                server.start(link.address)
+                return
+            } catch (e: IOException) {
+                delay(250)
+            }
+        }
+        throw IOException("Could not start sharing. Please try again.")
+    }
+
+    fun receive(context: Context, invite: Invite, direct: Boolean = false, only: Set<Int> = emptySet()) = launch(context, Phase.Joining) session@{ app, stop ->
+        val wifi = WifiGuest(app)
+        try {
+            val joined = if (direct) wifi.joinDirect(invite) else wifi.join(invite)
+            if (!joined) {
+                mutable.update {
+                    it.copy(
+                        phase = Phase.Failed,
+                        message = "Could not join the other phone. Keep both phones close and the code open on the other one.",
+                        retryInvite = invite,
+                    )
+                }
+                return@session
+            }
+            val done = AtomicLong()
+            val downloader = Downloader(invite.baseUrl, MediaSaver(app), wifi::open, stop::get)
+            val files = firstList(downloader).filter { only.isEmpty() || it.id in only }
+            mutable.update {
+                it.copy(phase = Phase.Receiving, totalFiles = files.size, totalBytes = files.sumOf { f -> f.size })
+            }
+            coroutineScope {
+                val meter = launch {
+                    meter({ done.get() }) { speed -> copy(receivedBytes = done.get(), bytesPerSecond = speed) }
+                }
+                download(downloader, files, done)
+                meter.cancelAndJoin()
+            }
+            mutable.update {
+                it.copy(phase = Phase.Finished, retryInvite = if (it.failed.isEmpty()) null else invite, receivedBytes = done.get(), bytesPerSecond = 0)
+            }
+        } finally {
+            withContext(NonCancellable) { wifi.leave() }
+        }
+    }
+
+    private suspend fun firstList(downloader: Downloader): List<SharedFile> {
+        var last: IOException? = null
+        repeat(10) {
+            try {
+                return withContext(Dispatchers.IO) { downloader.list() }
+            } catch (e: IOException) {
+                last = e
+                delay(700)
+            }
+        }
+        throw IOException("Connected, but the other phone did not answer. Turn off any VPN and try again.", last)
+    }
+
+    /** Three at a time keeps the link full when there are many small photos. */
+    private suspend fun download(downloader: Downloader, files: List<SharedFile>, done: AtomicLong) = coroutineScope {
+        val queue = ConcurrentLinkedQueue(files)
+        repeat(3) {
+            launch(Dispatchers.IO) {
+                while (isActive) {
+                    val file = queue.poll() ?: break
+                    try {
+                        downloader.fetch(file) { n -> done.addAndGet(n) }
+                        mutable.update { it.copy(receivedFiles = it.receivedFiles + 1) }
+                    } catch (e: CancelledException) {
+                        break
+                    } catch (e: StorageException) {
+                        val rest = generateSequence { queue.poll() }.toList() + file
+                        mutable.update {
+                            it.copy(
+                                failed = it.failed + rest.map { f -> f.name },
+                                retryIds = it.retryIds + rest.map { f -> f.id },
+                                message = e.message.orEmpty(),
+                            )
+                        }
+                    } catch (e: IOException) {
+                        mutable.update { it.copy(failed = it.failed + file.name, retryIds = it.retryIds + file.id) }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Updates the numbers on screen twice a second until cancelled. */
+    private suspend fun meter(total: () -> Long, apply: SessionState.(Long) -> SessionState) {
+        var last = total()
+        var time = System.nanoTime()
+        var speed = 0.0
+        while (true) {
+            delay(500)
+            val now = total()
+            val at = System.nanoTime()
+            val current = maxOf(0L, now - last) * 1e9 / (at - time)
+            speed = if (speed == 0.0) current else speed * 0.6 + current * 0.4
+            if (current == 0.0 && speed < 50_000) speed = 0.0
+            last = now
+            time = at
+            mutable.update { it.apply(speed.toLong()) }
+        }
+    }
+
+    private fun launch(context: Context, first: Phase, block: suspend (Context, AtomicBoolean) -> Unit) {
+        val app = context.applicationContext
+        val previous = job
+        cancelled.set(true)
+        val stop = AtomicBoolean(false)
+        cancelled = stop
+        KeepAliveService.start(app)
+        job = scope.launch {
+            previous?.cancelAndJoin()
+            mutable.value = SessionState(phase = first)
+            try {
+                block(app, stop)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!stop.get()) {
+                    mutable.update { it.copy(phase = Phase.Failed, message = e.message ?: "Something went wrong. Please try again.") }
+                }
+            } finally {
+                if (cancelled === stop) KeepAliveService.stop(app)
+            }
+        }
+    }
+
+    fun stop() {
+        cancelled.set(true)
+        job?.cancel()
+        mutable.value = SessionState()
+    }
+}
