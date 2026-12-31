@@ -10,11 +10,12 @@ for d in "$A" "$B"; do $d install -g $APK; $d shell svc wifi enable; $d shell cm
 sleep 8
 log() { $1 logcat -d -s HopdropTest:I | grep HopdropTest | sed 's/.*HopdropTest: //' | tail -${2:-8}; }
 round() {
+  $A shell am force-stop com.hopdrop.app; $B shell am force-stop com.hopdrop.app; sleep 2
   $A logcat -c; $B logcat -c
   $A shell am start -n com.hopdrop.app/.TestActivity --ez hotspot $2 >/dev/null
   local q=""; for i in $(seq 1 40); do q=$(log "$A" 3 | grep -o 'QR\[hopdrop[^]]*' | tail -1 | cut -c4-); [ -n "$q" ] && break; sleep 1; done
   say "$1-host" "$(log "$A")"
-  [ -z "$q" ] && return
+  if [ -z "$q" ]; then say "$1-host-system" "$($A logcat -d | grep -iE 'hopdrop|LocalOnly|SoftAp|WifiP2p|AndroidRuntime' | tail -14)"; return; fi
   $B shell "am start -n com.hopdrop.app/.TestActivity --es invite '$q'" >/dev/null
   for i in $(seq 1 60); do
     # Approve Android's own "Connect" prompt when it shows up.
@@ -28,6 +29,7 @@ round() {
   done
   say "$1-guest" "$(log "$B" 12)"
   say "$1-guest-screen" "$(echo "$X" | grep -o 'text="[^"]*"' | grep -v '""')"
+  say "$1-guest-system" "$($B logcat -d | grep -iE 'WifiP2p|WifiNetworkFactory|p2p_supp' | tail -12 | cut -c20-170)"
   for d in "$A" "$B"; do say "$1-crash" "$($d logcat -d -b crash | tail -8)"; $d shell am force-stop com.hopdrop.app; done
   sleep 5
 }

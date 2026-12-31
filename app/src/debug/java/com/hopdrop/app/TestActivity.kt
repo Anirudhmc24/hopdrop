@@ -1,12 +1,12 @@
 package com.hopdrop.app
 
 import android.app.Activity
-import android.net.Uri
+import android.content.ContentValues
 import android.os.Bundle
+import android.provider.MediaStore
 import android.util.Log
 import com.hopdrop.app.core.Invite
 import com.hopdrop.app.media.Picked
-import java.io.File
 import kotlin.concurrent.thread
 import kotlin.random.Random
 
@@ -18,8 +18,10 @@ class TestActivity : Activity() {
         if (invite != null) {
             Session.receive(this, Invite.parse(invite) ?: error("Bad invite"))
         } else {
-            val file = File(filesDir, "test.bin").apply { writeBytes(Random(7).nextBytes(30_000_000)) }
-            Session.host(this, listOf(Picked(Uri.fromFile(file), "test.bin", "application/octet-stream", false)),
+            val values = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, "test.bin") }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("No file")
+            contentResolver.openOutputStream(uri)!!.use { it.write(Random(7).nextBytes(30_000_000)) }
+            Session.host(this, listOf(Picked(uri, "test.bin", "application/octet-stream", false)),
                 hotspot = intent.getBooleanExtra("hotspot", false))
         }
         thread(isDaemon = true) {
