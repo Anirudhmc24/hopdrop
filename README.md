@@ -17,7 +17,7 @@ Open the folder, let it sync, connect a phone and press Run.
 ## Use it
 
 - **Android to Android:** one phone taps *Send* and chooses files. The other taps *Receive from Android* and scans the code.
-- **Android to iPhone:** tap *Send*, choose files and open the *iPhone* tab. On the iPhone, scan the first code to join Wi-Fi and the second to open the page.
+- **Android to iPhone:** tap *Send*, choose files and open the *iPhone* tab. On the iPhone, scan the Wi-Fi code, then tap the button on the Android phone and scan the page code.
 - **iPhone to Android:** tap *Receive from iPhone* on the Android phone, scan both codes, then choose files on the page.
 
 ## Where things are

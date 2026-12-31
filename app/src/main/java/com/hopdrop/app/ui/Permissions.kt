@@ -36,6 +36,8 @@ object Permissions {
     /** The first entry is the one that matters. Notifications are optional. */
     fun hasWifi(context: Context) = has(context, wifi[0])
 
+    fun hasCamera(context: Context) = has(context, Manifest.permission.CAMERA)
+
     fun hasFullGallery(context: Context) = has(context, gallery[0])
 
     fun hasGallery(context: Context) = hasFullGallery(context) ||

@@ -44,6 +44,8 @@ data class SessionState(
     val is5GHz: Boolean = true,
     val offered: Int = 0,
     val skipped: List<String> = emptyList(),
+    /** True once a browser on the other phone has loaded the page. */
+    val pageOpened: Boolean = false,
     val sentFiles: Int = 0,
     val sentBytes: Long = 0,
     val receivedFiles: Int = 0,
@@ -80,8 +82,10 @@ object Session {
             val sent = AtomicLong()
             val received = AtomicLong()
             val sentIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
-            val token = WifiHost.randomText(20)
+            // Short enough to type. The Wi-Fi password already keeps strangers out.
+            val token = WifiHost.randomText(8)
             val running = ShareServer(source, MediaSaver(app), token, Build.MODEL, object : ShareServer.Listener {
+                override fun onPageOpened() = mutable.update { it.copy(pageOpened = true) }
                 override fun onBytesSent(count: Int) { sent.addAndGet(count.toLong()) }
                 override fun onBytesReceived(count: Int) { received.addAndGet(count.toLong()) }
                 override fun onFileSent(file: SharedFile) {
@@ -114,9 +118,10 @@ object Session {
 
     /** The address can take a moment to appear on the new Wi-Fi interface. */
     private suspend fun bind(server: ShareServer, link: WifiHost.Link) {
-        repeat(20) {
+        repeat(20) { attempt ->
             try {
-                server.start(link.address)
+                // A fixed port keeps the address easy to type. Fall back if another app has it.
+                server.start(link.address, if (attempt % 2 == 0) 8080 else 0)
                 return
             } catch (e: IOException) {
                 delay(250)
@@ -226,6 +231,8 @@ object Session {
         cancelled.set(true)
         val stop = AtomicBoolean(false)
         cancelled = stop
+        // Show the next screen at once. Cleaning up an earlier session can take several seconds.
+        mutable.value = SessionState(phase = first)
         KeepAliveService.start(app)
         job = scope.launch {
             previous?.cancelAndJoin()

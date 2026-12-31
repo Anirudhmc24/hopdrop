@@ -94,7 +94,7 @@ data class Invite(
                 val p = text.removePrefix(PREFIX).split('&').map { Protocol.decode(it) }
                 if (p.size != 5) return null
                 // Only ever connect to a private address on the direct link.
-                if (!Regex("""(192\.168|10\.\d{1,3})\.\d{1,3}\.\d{1,3}""").matches(p[2])) return null
+                if (!Regex("""(192\.168|10\.\d{1,3}|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}""").matches(p[2])) return null
                 if (!Regex("[a-z0-9]{8,64}").matches(p[4])) return null
                 val port = p[3].toInt()
                 if (port !in 1..65535 || p[1].length !in 8..63) return null

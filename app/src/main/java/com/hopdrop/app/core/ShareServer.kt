@@ -28,6 +28,7 @@ class ShareServer(
     private val listener: Listener,
 ) {
     interface Listener {
+        fun onPageOpened() {}
         fun onBytesSent(count: Int) {}
         fun onFileSent(file: SharedFile) {}
         fun onUploadStarted(name: String, size: Long) {}
@@ -129,8 +130,11 @@ class ShareServer(
         }
         val file = segments.getOrNull(2)?.toIntOrNull()?.let { id -> source.files.find { it.id == id } }
         when (action) {
-            "" -> bytes(out, r, "text/html; charset=utf-8",
-                BrowserPage.render(deviceName, token, source.files).toByteArray())
+            "" -> {
+                bytes(out, r, "text/html; charset=utf-8",
+                    BrowserPage.render(deviceName, token, source.files).toByteArray())
+                listener.onPageOpened()
+            }
             "list" -> bytes(out, r, "text/plain; charset=utf-8", Protocol.encodeList(source.files).toByteArray())
             "zip" -> { zip(r, out); return false }
             "f" -> if (file != null) sendFile(r, file, out) else return notFound(r, out)

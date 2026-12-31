@@ -1,5 +1,6 @@
 package com.hopdrop.app.ui
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -65,7 +66,9 @@ fun HopdropApp(state: SessionState) {
         if (text != null) {
             val invite = Invite.parse(text)
             if (invite != null) Session.receive(context, invite)
-            else notice = Notice("That is not a Hopdrop code. On the other phone, open the Android tab and scan the code there.", "OK") {}
+            else notice = Notice(if (text.startsWith("WIFI:") || text.startsWith("http://")) {
+                "That code is for iPhones. On the other phone, open the Android tab and scan the code there."
+            } else "That is not a Hopdrop code. On the other phone, tap Send and use the code it shows.", "OK") {}
         }
     }
     val askWifi = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -73,6 +76,22 @@ fun HopdropApp(state: SessionState) {
         afterPermission = null
         if (Permissions.hasWifi(context)) next?.invoke()
         else notice = Notice("Hopdrop needs this permission to connect to the other phone. You can allow it in Settings.", "Open Settings") {
+            context.openAppSettings()
+        }
+    }
+
+    val scan = {
+        scanner.launch(
+            ScanOptions()
+                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setPrompt("Scan the code on the other phone")
+                .setBeepEnabled(false)
+                .setOrientationLocked(false)
+        )
+    }
+    val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) scan()
+        else notice = Notice("Hopdrop needs the camera to scan the code. You can allow it in Settings.", "Open Settings") {
             context.openAppSettings()
         }
     }
@@ -108,13 +127,7 @@ fun HopdropApp(state: SessionState) {
                 onSend = { picking = true },
                 onReceive = {
                     withWifi {
-                        scanner.launch(
-                            ScanOptions()
-                                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                                .setPrompt("Scan the code on the other phone")
-                                .setBeepEnabled(false)
-                                .setOrientationLocked(false)
-                        )
+                        if (Permissions.hasCamera(context)) scan() else askCamera.launch(Manifest.permission.CAMERA)
                     }
                 },
                 onFromIphone = {
@@ -239,6 +252,7 @@ private fun Hosting(state: SessionState, forIphone: Boolean) {
     val invite = state.invite ?: return
     val receiveOnly = state.offered == 0
     var iphone by remember { mutableStateOf(forIphone) }
+    var joined by remember { mutableStateOf(false) }
     Title(
         if (receiveOnly) "Ready to receive" else "Ready to send",
         if (receiveOnly) "" else "${count(state.offered)}, ${BrowserPage.formatSize(state.totalBytes)}",
@@ -250,16 +264,32 @@ private fun Hosting(state: SessionState, forIphone: Boolean) {
         }
     }
     if (iphone || receiveOnly) {
-        Step("1. Scan with the iPhone camera and tap Join")
-        QrCode(invite.toWifiQr(), "Wi-Fi code")
-        Text("Wi-Fi: ${invite.ssid}\nPassword: ${invite.passphrase}", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(24.dp))
-        Step("2. Once joined, scan this to open the page")
-        QrCode(invite.baseUrl + "/", "Page code")
-        Text("If the iPhone says there is no internet, choose to stay connected.", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // One code at a time, so the camera cannot pick up the wrong one.
+        if (state.pageOpened) {
+            Step("Connected. The page is open on the other phone.")
+        } else if (!joined) {
+            Step("Step 1 of 2: join the Wi-Fi")
+            Text("Scan with the iPhone camera, then tap Join. No page opens yet.", textAlign = TextAlign.Center)
+            QrCode(invite.toWifiQr(), "Wi-Fi code")
+            Text("Wi-Fi: ${invite.ssid}\nPassword: ${invite.passphrase}", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = { joined = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                Text("It has joined, show the page code")
+            }
+        } else {
+            Step("Step 2 of 2: open the page")
+            Text("Scan with the same camera, or type this address in Safari:", textAlign = TextAlign.Center)
+            Text(invite.baseUrl, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+            QrCode(invite.baseUrl + "/", "Page code")
+            Text(
+                "Page not opening? On that phone, check that Wi-Fi shows ${invite.ssid}, choose to stay connected if it says there is no internet, and turn off mobile data and any VPN.",
+                textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = { joined = false }) { Text("Show the Wi-Fi code again") }
+        }
     } else {
-        Step("Open Hopdrop on the other phone, tap Receive from Android and scan")
+        Step("On the other phone, open Hopdrop, tap Receive from Android and scan")
         QrCode(invite.toQr(), "Hopdrop code")
+        Text("The normal camera app cannot open this code. For a phone without Hopdrop, use the iPhone tab.", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (!state.is5GHz) {
         Text("This link uses the slower 2.4 GHz band, so large videos will take longer.", color = MaterialTheme.colorScheme.onSurfaceVariant)
