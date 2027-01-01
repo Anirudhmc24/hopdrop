@@ -44,7 +44,15 @@ class TestActivity : Activity() {
                 Bitmap.createBitmap(colors, 1000, 1000, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 95, it)
             }
         }
-        if (invite == null) Session.hostBrowsing(this, intent.getBooleanExtra("hotspot", false))
+        if (invite == null) {
+            Session.hostBrowsing(this)
+            // The same thing the "Use hotspot mode" button does.
+            if (intent.getBooleanExtra("hotspot", false)) thread(isDaemon = true) {
+                while (Session.state.value.phase != Phase.Hosting) Thread.sleep(300)
+                Thread.sleep(2_000)
+                Session.switchToHotspot(this)
+            }
+        }
         else Session.receive(this, Invite.parse(invite) ?: error("Bad invite"))
         report()
         if (invite != null) thread(isDaemon = true) {

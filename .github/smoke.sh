@@ -2,7 +2,7 @@
 # Sends a 30 MB file between two emulators, over Wi-Fi Direct and then over a hotspot.
 say() { case $1 in *crash) [ -z "$2" ] && return;; esac; printf '## %s
 %s
-' "$1" "$2" | cut -c1-600 >> /tmp/report; }
+' "$1" "$2" | cut -c1-400 >> /tmp/report; }
 flush() { echo "::notice title=$1::$(head -c 14000 /tmp/report | tr '
 ' '~')"; : > /tmp/report; }
 A="adb -s emulator-5554"; B="adb -s emulator-5556"; APK=app/build/outputs/apk/debug/app-debug.apk
@@ -17,9 +17,9 @@ round() {
   $A shell am force-stop com.hopdrop.app; $B shell am force-stop com.hopdrop.app; sleep 2
   $A logcat -c; $B logcat -c
   $A shell am start -n com.hopdrop.app/.TestActivity --ez hotspot $2 --ez browse ${3:-false} >/dev/null
-  local q=""; for i in $(seq 1 40); do q=$(log "$A" 3 | grep -o 'QR\[hopdrop[^]]*' | tail -1 | cut -c4-); [ -n "$q" ] && break; sleep 1; done
+  local q=""; for i in $(seq 1 75); do q=$(log "$A" 3 | grep -o 'QR\[hopdrop[^]]*' | { [ $2 = true ] && grep '&hb*$' || cat; } | tail -1 | cut -c4-); [ -n "$q" ] && break; sleep 1; done
   say "$1-host" "$(log "$A")"
-  if [ -z "$q" ]; then say "$1-host-system" "$($A logcat -d | grep -iE 'hopdrop|LocalOnly|SoftAp|WifiP2p|AndroidRuntime' | tail -14)"; return; fi
+  if [ -z "$q" ]; then say "$1-host-system" "$($A logcat -d | grep -iE 'Tethering|IpServer|HopdropTest|AndroidRuntime' | cut -c20-220 | tail -30)"; return; fi
   $B shell "am start -n com.hopdrop.app/.TestActivity --ez browse ${3:-false} --es invite '$q'" >/dev/null
   for i in $(seq 1 60); do
     # Approve Android's own "Connect" prompt when it shows up.
