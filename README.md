@@ -16,7 +16,8 @@ Open the folder, let it sync, connect a phone and press Run.
 
 ## Use it
 
-- **Two Android phones, both ways:** one taps *Connect two Android phones*, the other taps *Scan a code*. Each phone can then browse the other's photos and videos, download any of them, or send its own. Only what each owner has allowed Hopdrop to use is visible.
+- **Nearby phones:** both tap *Connect a nearby phone*. Touch them back to back (NFC), or pick the other one from the list (Bluetooth). Check that both show the same number, then tap *Connect* on each.
+- **Two Android phones with a code:** one taps *Connect with a code*, the other taps *Scan a code*. Each phone can then browse the other's photos and videos, download any of them, or send its own. Only what each owner has allowed Hopdrop to use is visible.
 - **Send only chosen files:** one phone taps *Send only what I choose*, the other taps *Scan a code*.
 - **Android to iPhone:** tap *Send only what I choose*, pick files and open the *iPhone* tab. On the iPhone, scan the Wi-Fi code, then tap the button on the Android phone and scan the page code.
 - **iPhone to Android:** tap *Receive from iPhone* on the Android phone, scan both codes, then choose files on the page.
@@ -26,6 +27,7 @@ Open the folder, let it sync, connect a phone and press Run.
 | Folder | What it does |
 |---|---|
 | `core` | Transfer engine and iPhone page. Plain Kotlin with tests. |
+| `nearby` | Finds the other phone by NFC or Bluetooth. |
 | `net` | Creates and joins the Wi-Fi link. |
 | `media` | Reads originals and saves to the gallery. |
 | `ui` | Screens. |

@@ -211,4 +211,35 @@ class TransferTest {
         val invite = Invite("DIRECT-ab-Hopdrop", "passw0rd1234", "192.168.49.1", 8080, token, LinkKind.Direct5, browse = true)
         assertEquals(invite, Invite.parse(invite.toQr()))
     }
+
+    private val nearby = Invite("DIRECT-ab-Hopdrop", "passw0rd1234", "192.168.49.1", 43210, token, LinkKind.Direct5, browse = true)
+
+    @Test fun touchingPhonesAgreeOnInviteAndCode() {
+        var fast = false
+        val responder = Handshake.Responder("Amma's phone with a very long name that goes on and on") { fast = it; nearby }
+        var longest = 0
+        val guest = TapCodec.read(Handshake.Starter("Redmi é", true)) { c ->
+            TapCodec.respond(c, responder::answer).also { longest = maxOf(longest, c.size, it.size) }
+        }
+        val host = responder.result!!
+        assertTrue(fast && host.isHost && !guest.isHost)
+        assertEquals(nearby, guest.invite)
+        assertEquals(host.code, guest.code)
+        assertEquals("Redmi é", host.name)
+        assertTrue(guest.name.startsWith("Amma's phone"))
+        assertTrue("fits one NFC message: $longest", longest <= 255)
+    }
+
+    @Test fun handshakeRejectsSwappedKeysAndTampering() {
+        val responder = Handshake.Responder("B") { nearby }
+        val a = Handshake.Starter("A", true)
+        val attacker = Handshake.Starter("X", true)
+        val reply = responder.answer(a.first())!!
+        assertNull(responder.answer(attacker.second(reply))) // Not the key that was promised.
+        val last = responder.answer(a.second(reply))!!
+        last[20] = (last[20] + 1).toByte()
+        try { a.finish(last); fail() } catch (e: IOException) {}
+        assertNull(Handshake.Responder("B") { nearby }.answer(a.second(reply)))
+        try { TapCodec.read(a) { TapCodec.respond(it, null) }; fail() } catch (e: IOException) {}
+    }
 }

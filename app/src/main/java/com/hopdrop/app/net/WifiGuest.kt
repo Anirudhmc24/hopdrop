@@ -15,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 
 /** Joins the link made by [WifiHost] and opens connections over it. */
@@ -44,6 +45,22 @@ class WifiGuest(private val context: Context) {
         return joinWithPrompt(invite)
     }
 
+    /** The host's real address, once known. It can differ from the one promised while pairing. */
+    @Volatile var hostAddress: InetAddress? = null
+        private set
+
+    /** The other phone may still be making its link or waiting for a tap, so this keeps trying. */
+    suspend fun joinNearby(invite: Invite): Boolean {
+        val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
+        if (!wifi.isWifiEnabled) throw IOException("Turn on Wi-Fi on both phones, then connect again.")
+        repeat(3) {
+            if (joinDirect(invite)) return true
+            closeDirect()
+            delay(1_000)
+        }
+        return joinWithPrompt(invite)
+    }
+
     private suspend fun joinWithPrompt(invite: Invite): Boolean {
         val result = CompletableDeferred<Boolean>()
         request(invite, result)
@@ -66,7 +83,10 @@ class WifiGuest(private val context: Context) {
         val joined = withTimeoutOrNull(20_000) {
             while (true) {
                 val info = link.connectionInfo()
-                if (info != null && info.groupFormed && !info.isGroupOwner) break
+                if (info != null && info.groupFormed && !info.isGroupOwner) {
+                    hostAddress = info.groupOwnerAddress
+                    break
+                }
                 delay(300)
             }
             true

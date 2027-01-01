@@ -22,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -54,11 +53,12 @@ import com.journeyapps.barcodescanner.ScanOptions
 
 private data class Notice(val text: String, val button: String, val canCancel: Boolean = false, val action: () -> Unit)
 
-private const val SHARING = "While connected, both phones can see and download the photos and videos that each one has allowed Hopdrop to use."
+internal const val SHARING = "While connected, both phones can see and download the photos and videos that each one has allowed Hopdrop to use."
 
 @Composable
-fun HopdropApp(state: SessionState) {
+fun HopdropApp(state: SessionState, onScreen: Boolean) {
     val context = LocalContext.current
+    var nearby by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var forIphone by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<Notice?>(null) }
@@ -78,6 +78,9 @@ fun HopdropApp(state: SessionState) {
         }
     }
 
+    // Carry on without it too. Touching still works, and the screen explains the empty list.
+    val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { nearby = true }
+
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         val text = result.contents
         if (text != null) {
@@ -88,7 +91,7 @@ fun HopdropApp(state: SessionState) {
                 }
             } else if (invite != null) Session.receive(context, invite)
             else notice = Notice(if (text.startsWith("WIFI:") || text.startsWith("http://")) {
-                "That code is for iPhones. On the other phone, tap Connect two Android phones and scan that code."
+                "That code is for iPhones. On the other phone, tap Connect with a code and scan that code."
             } else if (Invite.looksLikeHopdrop(text)) {
                 "The phones have different versions of Hopdrop. Install the same version on both. The version is at the bottom of the first screen."
             } else "That is not a Hopdrop code. It says: ${text.take(60)}", "OK") {}
@@ -136,7 +139,19 @@ fun HopdropApp(state: SessionState) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when {
             state.phase == Phase.Connected -> BrowseScreen(state)
+            state.pairing != null && state.phase in listOf(Phase.Preparing, Phase.Hosting, Phase.Joining) -> PairScreen(state.pairing)
             state.phase != Phase.Idle -> LiveScreen(state, forIphone)
+            nearby && onScreen -> NearbyScreen(
+                onBack = { nearby = false },
+                onUseCode = {
+                    nearby = false
+                    Session.hostBrowsing(context)
+                },
+                onPaired = {
+                    nearby = false
+                    Session.connectNearby(context, it)
+                },
+            )
             picking -> PickerScreen(
                 onBack = { picking = false },
                 onSend = { chosen: List<Picked> ->
@@ -148,6 +163,13 @@ fun HopdropApp(state: SessionState) {
                 },
             )
             else -> HomeScreen(
+                onNearby = {
+                    withWifi {
+                        withGallery {
+                            if (Permissions.hasBluetooth(context)) nearby = true else askBluetooth.launch(Permissions.bluetooth)
+                        }
+                    }
+                },
                 onConnect = { withWifi { withGallery { Session.hostBrowsing(context) } } },
                 onSend = { picking = true },
                 onReceive = {
@@ -179,23 +201,26 @@ internal fun Context.openAppSettings() = startActivity(
     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
 
 @Composable
-private fun HomeScreen(onConnect: () -> Unit, onSend: () -> Unit, onReceive: () -> Unit, onFromIphone: () -> Unit) {
+private fun HomeScreen(onNearby: () -> Unit, onConnect: () -> Unit, onSend: () -> Unit, onReceive: () -> Unit, onFromIphone: () -> Unit) {
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Hopdrop", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(48.dp))
+        Spacer(Modifier.height(24.dp))
         Text("Send the original, straight to the next phone.", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
         Text(
             "No internet, no mobile data, no compression. Keep the phones close together.",
             style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(24.dp))
-        Button(onConnect, Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
-            Text("Connect two Android phones", style = MaterialTheme.typography.titleMedium)
+        Button(onNearby, Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
+            Text("Connect a nearby phone", style = MaterialTheme.typography.titleMedium)
         }
-        FilledTonalButton(onReceive, Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
+        OutlinedButton(onConnect, Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
+            Text("Connect with a code", style = MaterialTheme.typography.titleMedium)
+        }
+        OutlinedButton(onReceive, Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
             Text("Scan a code", style = MaterialTheme.typography.titleMedium)
         }
         OutlinedButton(onSend, Modifier.fillMaxWidth().heightIn(min = 64.dp)) {

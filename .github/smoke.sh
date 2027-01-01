@@ -47,6 +47,21 @@ tapbox() { [ $# -eq 4 ] && $B shell input tap $((($1+$3)/2)) $((($2+$4)/2)); }
 ui() { $1 shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; $1 shell cat /sdcard/u.xml | grep -oE '(text|content-desc)="[^"]+"' | cut -d'"' -f2; }
 AFTER=""
 round direct false; flush one-way
+nearby() {
+  for d in "$A" "$B"; do $d shell am force-stop com.hopdrop.app; $d shell svc bluetooth enable; done; sleep 8
+  $A logcat -c; $B logcat -c
+  $A shell am start -n com.hopdrop.app/.TestActivity --ez nearby true >/dev/null; sleep 4
+  $B shell am start -n com.hopdrop.app/.TestActivity --ez nearby true --ez pick true >/dev/null
+  for i in $(seq 1 60); do log "$B" 1 | grep -qE '^(Failed|Connected got=3/3)' && break; sleep 2; done; sleep 4
+  say nearby-host "$(log "$A" 22)"; say nearby-guest "$(log "$B" 22)"
+  say nearby-bt "$($B logcat -d | grep -iE 'BtGatt|BluetoothGatt|BluetoothLe|AndroidRuntime' | cut -c20-200 | tail -12)"
+  for d in "$A" "$B"; do say nearby-crash "$($d logcat -d -b crash | tail -12)"; $d shell am force-stop com.hopdrop.app; done; sleep 4
+  $A shell am start -n com.hopdrop.app/.ui.MainActivity >/dev/null; sleep 6; say home-screen "$(ui "$A")"
+  b=$($A shell cat /sdcard/u.xml | tr '>' '\n' | grep 'Connect a nearby' | grep -o 'bounds="[^"]*"' | grep -o '[0-9]*' | tr '\n' ' '); set -- $b
+  $A shell input tap $((($1+$3)/2)) $((($2+$4)/2)); sleep 5; say nearby-screen "$(ui "$A")"
+  say nearby-screen-crash "$($A logcat -d -b crash | tail -12)"
+}
+nearby; flush nearby
 for m in false true; do
   AFTER=yes; round browse-$([ $m = true ] && echo hotspot || echo direct) $m true; flush browse-$m
 done

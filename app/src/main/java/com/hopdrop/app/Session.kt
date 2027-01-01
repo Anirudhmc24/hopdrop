@@ -6,6 +6,7 @@ import com.hopdrop.app.core.CancelledException
 import com.hopdrop.app.core.Downloader
 import com.hopdrop.app.core.Invite
 import com.hopdrop.app.core.LinkKind
+import com.hopdrop.app.core.Paired
 import com.hopdrop.app.core.ShareServer
 import com.hopdrop.app.core.SharedFile
 import com.hopdrop.app.core.StorageException
@@ -19,6 +20,7 @@ import com.hopdrop.app.net.LinkHost
 import com.hopdrop.app.net.WifiGuest
 import com.hopdrop.app.net.WifiHost
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,6 +46,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 enum class Phase { Idle, Preparing, Hosting, Joining, Receiving, Connected, Finished, Failed }
 
+/** Two phones that found each other and are waiting for both owners to agree. */
+data class Pairing(val name: String, val code: String, val accepted: Boolean)
+
 data class SessionState(
     val phase: Phase = Phase.Idle,
     val message: String = "",
@@ -68,6 +73,7 @@ data class SessionState(
     /** Set once two phones are browsing each other. */
     val peerName: String? = null,
     val peerOnline: Boolean = true,
+    val pairing: Pairing? = null,
 )
 
 /** The one transfer session. It outlives the screen, so rotating or leaving the app is safe. */
@@ -77,6 +83,7 @@ object Session {
     val state: StateFlow<SessionState> = mutable
     private var job: Job? = null
     private var cancelled = AtomicBoolean(false)
+    @Volatile private var approval = CompletableDeferred<Unit>()
     @Volatile private var lastBrowse = false
     @Volatile private var browsing: BrowseLink? = null
     @Volatile private var lastPicked: List<Picked> = emptyList()
@@ -136,11 +143,11 @@ object Session {
     }
 
     /** The address can take a moment to appear on the new Wi-Fi interface. */
-    private suspend fun bind(server: ShareServer, link: Link) {
+    private suspend fun bind(server: ShareServer, link: Link, port: Int? = null) {
         repeat(20) { attempt ->
             try {
                 // A fixed port keeps the address easy to type. Fall back if another app has it.
-                server.start(link.address, if (attempt % 2 == 0) 8080 else 0)
+                server.start(link.address, port ?: if (attempt % 2 == 0) 8080 else 0)
                 return
             } catch (e: IOException) {
                 delay(250)
@@ -217,8 +224,61 @@ object Session {
         }
     }
 
-    private suspend fun browseAsGuest(app: Context, stop: AtomicBoolean, invite: Invite, wifi: WifiGuest) {
-        val pair = BrowseLink(app, stop, mutable, wifi::open)
+    /** Starts what the two phones agreed on by touch or Bluetooth. Nothing is shared before [acceptPairing]. */
+    fun connectNearby(context: Context, paired: Paired) {
+        val agreed = CompletableDeferred<Unit>()
+        approval = agreed
+        val pairing = { Pairing(paired.name, paired.code, agreed.isCompleted) }
+        if (paired.isHost) hostNearby(context, paired.invite, agreed, pairing) else joinNearby(context, paired.invite, agreed, pairing)
+    }
+
+    fun acceptPairing() {
+        approval.complete(Unit)
+        mutable.update { it.copy(pairing = it.pairing?.copy(accepted = true)) }
+    }
+
+    /** Makes the link while the owner is still deciding, which saves time. It answers nobody until they agree. */
+    private fun hostNearby(context: Context, plan: Invite, agreed: CompletableDeferred<Unit>, pairing: () -> Pairing) =
+        launch(context, Phase.Preparing, pairing) { app, stop ->
+            val wifi = WifiHost(app, plan)
+            var server: ShareServer? = null
+            try {
+                val link = wifi.start()
+                val pair = BrowseLink(app, stop, mutable, plan.token, { agreed.isCompleted }) { URL(it).openConnection() as HttpURLConnection }
+                val running = pair.server(asHost = true)
+                server = running
+                bind(running, link, plan.port)
+                browsing = pair
+                mutable.update { it.copy(phase = Phase.Hosting) }
+                run(pair, running.port)
+            } finally {
+                browsing = null
+                server?.stop()
+                withContext(NonCancellable) { wifi.stop() }
+            }
+        }
+
+    private fun joinNearby(context: Context, invite: Invite, agreed: CompletableDeferred<Unit>, pairing: () -> Pairing) =
+        launch(context, Phase.Joining, pairing) { app, stop ->
+            agreed.await()
+            val wifi = WifiGuest(app)
+            try {
+                if (!wifi.joinNearby(invite)) {
+                    throw IOException("Could not join the other phone. Check that Wi-Fi is on for both, or connect with a code and use hotspot mode.")
+                }
+                val host = wifi.hostAddress?.hostAddress ?: invite.host
+                browseAsGuest(app, stop, invite.copy(host = host), wifi, attempts = 85,
+                    noAnswer = "The other phone did not accept in time. Please try again.")
+            } finally {
+                withContext(NonCancellable) { wifi.leave() }
+            }
+        }
+
+    private suspend fun browseAsGuest(
+        app: Context, stop: AtomicBoolean, invite: Invite, wifi: WifiGuest, attempts: Int = 10,
+        noAnswer: String = "Connected, but the other phone did not answer. Turn off any VPN and try again.",
+    ) {
+        val pair = BrowseLink(app, stop, mutable, open = wifi::open)
         val server = pair.server(asHost = false)
         try {
             pair.setHost(invite)
@@ -226,12 +286,12 @@ object Session {
             // and it keeps working if this phone gets a new address after a drop.
             withContext(Dispatchers.IO) { server.start(InetAddress.getByName("0.0.0.0")) }
             var last: IOException? = null
-            for (attempt in 1..10) {
+            for (attempt in 1..attempts) {
                 last = try { pair.checkIn(server.port); null } catch (e: IOException) { e }
                 if (last == null) break
                 delay(700)
             }
-            if (last != null) throw IOException("Connected, but the other phone did not answer. Turn off any VPN and try again.", last)
+            if (last != null) throw IOException(noAnswer, last)
             browsing = pair
             run(pair, server.port, guest = true)
         } finally {
@@ -338,18 +398,18 @@ object Session {
         }
     }
 
-    private fun launch(context: Context, first: Phase, block: suspend (Context, AtomicBoolean) -> Unit) {
+    private fun launch(context: Context, phase: Phase, pairing: () -> Pairing? = { null }, block: suspend (Context, AtomicBoolean) -> Unit) {
         val app = context.applicationContext
         val previous = job
         cancelled.set(true)
         val stop = AtomicBoolean(false)
         cancelled = stop
         // Show the next screen at once. Cleaning up an earlier session can take several seconds.
-        mutable.value = SessionState(phase = first)
+        mutable.value = SessionState(phase = phase, pairing = pairing())
         KeepAliveService.start(app)
         job = scope.launch {
             previous?.cancelAndJoin()
-            mutable.value = SessionState(phase = first)
+            mutable.value = SessionState(phase = phase, pairing = pairing())
             try {
                 block(app, stop)
             } catch (e: CancellationException) {

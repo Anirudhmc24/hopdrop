@@ -1,7 +1,6 @@
 package com.hopdrop.app
 
 import android.content.Context
-import android.os.Build
 import com.hopdrop.app.core.CancelledException
 import com.hopdrop.app.core.Downloader
 import com.hopdrop.app.core.Invite
@@ -11,6 +10,7 @@ import com.hopdrop.app.core.SharedFile
 import com.hopdrop.app.core.StorageException
 import com.hopdrop.app.media.GallerySource
 import com.hopdrop.app.media.MediaSaver
+import com.hopdrop.app.nearby.NearbyHub
 import com.hopdrop.app.net.WifiHost
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -31,17 +31,20 @@ import java.util.concurrent.atomic.AtomicLong
  * each downloads straight from the other. Only the paired phone gets answers.
  */
 internal class BrowseLink(
-    context: Context,
+    private val context: Context,
     private val stop: AtomicBoolean,
     private val state: MutableStateFlow<SessionState>,
+    val token: String = WifiHost.randomText(12),
+    /** False until this phone's owner has agreed to connect. */
+    private val approved: () -> Boolean = { true },
     private val open: (String) -> HttpURLConnection,
 ) {
     private data class Peer(val address: InetAddress, val baseUrl: String, val token: String)
     private class Batch { val cancelled = AtomicBoolean(false) }
     private class Queued(val file: SharedFile, val batch: Batch)
 
+    private val myName = NearbyHub.deviceName(context)
     val source = GallerySource(context)
-    val token = WifiHost.randomText(12)
     val sent = AtomicLong()
     val received = AtomicLong()
     val ended = CompletableDeferred<Unit>()
@@ -64,7 +67,7 @@ internal class BrowseLink(
     }, cancelled)
 
     fun server(asHost: Boolean) = ShareServer(
-        source, saver, token, Build.MODEL,
+        source, saver, token, myName,
         object : ShareServer.Listener {
             override fun onBytesSent(count: Int) { sent.addAndGet(count.toLong()) }
             override fun onFileSent(file: SharedFile) {
@@ -78,21 +81,22 @@ internal class BrowseLink(
 
     /** One phone at a time. Another can only take over after this one has gone quiet. */
     private fun greetGuest(hello: ShareServer.Hello): String? = synchronized(lock) {
+        if (!approved()) return null
         val current = peer
         if (current != null && current.token != hello.token && silentFor() < 15_000) return null
         if (hello.leaving) {
             if (current?.token == hello.token) ended.complete(Unit)
-            return Build.MODEL
+            return myName
         }
         peer = Peer(hello.from, "http://${hello.from.hostAddress}:${hello.port}/${hello.token}", hello.token)
         seen(hello.name)
-        Build.MODEL
+        myName
     }
 
     private fun hearFromHost(hello: ShareServer.Hello): String? {
         if (hello.from != peer?.address) return null
         if (hello.leaving) ended.complete(Unit)
-        return Build.MODEL
+        return myName
     }
 
     fun setHost(invite: Invite) {
@@ -101,7 +105,7 @@ internal class BrowseLink(
 
     fun checkIn(port: Int) = seen(client.getText(helloPath(port), 5_000))
 
-    private fun helloPath(port: Int) = "hello?port=$port&token=$token&name=${Protocol.encode(Build.MODEL)}"
+    private fun helloPath(port: Int) = "hello?port=$port&token=$token&name=${Protocol.encode(myName)}"
 
     fun sayGoodbye(port: Int) {
         if (peer == null) return
@@ -111,7 +115,7 @@ internal class BrowseLink(
     private fun seen(name: String) {
         lastSeen = System.nanoTime()
         // Nothing may bring the screen back once the person has disconnected.
-        state.update { if (stop.get()) it else it.copy(phase = Phase.Connected, peerName = name.ifBlank { "the other phone" }, peerOnline = true) }
+        state.update { if (stop.get()) it else it.copy(phase = Phase.Connected, peerName = name.ifBlank { "the other phone" }, peerOnline = true, pairing = null) }
     }
 
     private fun silentFor() = (System.nanoTime() - lastSeen) / 1_000_000

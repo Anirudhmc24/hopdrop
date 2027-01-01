@@ -8,6 +8,7 @@ import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
+import com.hopdrop.app.core.Invite
 import com.hopdrop.app.core.LinkKind
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -27,7 +28,11 @@ interface LinkHost {
 
 /** Creates the private Wi-Fi link that the other phone joins. */
 @SuppressLint("MissingPermission") // The screens ask for permission first.
-class WifiHost(private val context: Context) : LinkHost {
+class WifiHost(
+    private val context: Context,
+    /** Details already promised to the other phone, or null to make new ones. */
+    private val plan: Invite? = null,
+) : LinkHost {
     private val p2p = P2p(context)
 
     override suspend fun start(): Link {
@@ -38,9 +43,12 @@ class WifiHost(private val context: Context) : LinkHost {
         if (!wifi.isWifiEnabled) throw IOException("Turn on Wi-Fi, then try again. You don't need to join a network.")
 
         p2p.removeGroup() // A group left over from an earlier session blocks a new one.
-        val ssid = "DIRECT-" + randomText(2) + "-Hopdrop"
-        val passphrase = randomText(12)
-        val bands = if (wifi.is5GHzBandSupported) {
+        val ssid = plan?.ssid ?: ("DIRECT-" + randomText(2) + "-Hopdrop")
+        val passphrase = plan?.passphrase ?: randomText(12)
+        val bands = if (plan?.kind == LinkKind.Direct2) {
+            // The other phone can only use 2.4 GHz, so never pick a band it cannot see.
+            listOf(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ, WifiP2pConfig.GROUP_OWNER_BAND_AUTO)
+        } else if (wifi.is5GHzBandSupported) {
             listOf(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ, WifiP2pConfig.GROUP_OWNER_BAND_AUTO)
         } else {
             listOf(WifiP2pConfig.GROUP_OWNER_BAND_AUTO)
@@ -81,6 +89,9 @@ class WifiHost(private val context: Context) : LinkHost {
     }
 
     companion object {
+        /** Android gives the phone that makes a Wi-Fi Direct link this address. */
+        const val USUAL_ADDRESS = "192.168.49.1"
+
         /** Lower-case letters and digits, without the ones that look alike. */
         fun randomText(length: Int): String {
             val alphabet = "abcdefghjkmnpqrstuvwxyz23456789"

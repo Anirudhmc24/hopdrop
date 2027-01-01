@@ -30,6 +30,13 @@ object Permissions {
         else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.ACCESS_MEDIA_LOCATION)
     }
 
+    /** Empty before Android 12, where the location permission already covers Bluetooth. */
+    val bluetooth: Array<String> = if (api >= 31) {
+        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
+    } else emptyArray()
+
+    fun hasBluetooth(context: Context) = bluetooth.all { has(context, it) }
+
     private fun has(context: Context, permission: String) =
         context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
