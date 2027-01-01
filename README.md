@@ -16,8 +16,9 @@ Open the folder, let it sync, connect a phone and press Run.
 
 ## Use it
 
-- **Android to Android:** one phone taps *Send* and chooses files. The other taps *Receive from Android* and scans the code.
-- **Android to iPhone:** tap *Send*, choose files and open the *iPhone* tab. On the iPhone, scan the Wi-Fi code, then tap the button on the Android phone and scan the page code.
+- **Two Android phones, both ways:** one taps *Connect two Android phones*, the other taps *Scan a code*. Each phone can then browse the other's photos and videos, download any of them, or send its own. Only what each owner has allowed Hopdrop to use is visible.
+- **Send only chosen files:** one phone taps *Send only what I choose*, the other taps *Scan a code*.
+- **Android to iPhone:** tap *Send only what I choose*, pick files and open the *iPhone* tab. On the iPhone, scan the Wi-Fi code, then tap the button on the Android phone and scan the page code.
 - **iPhone to Android:** tap *Receive from iPhone* on the Android phone, scan both codes, then choose files on the page.
 
 ## Where things are

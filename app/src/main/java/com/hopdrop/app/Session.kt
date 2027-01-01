@@ -34,12 +34,15 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-enum class Phase { Idle, Preparing, Hosting, Joining, Receiving, Finished, Failed }
+enum class Phase { Idle, Preparing, Hosting, Joining, Receiving, Connected, Finished, Failed }
 
 data class SessionState(
     val phase: Phase = Phase.Idle,
@@ -62,6 +65,9 @@ data class SessionState(
     val retryInvite: Invite? = null,
     /** The files still missing, or empty for all of them. */
     val retryIds: Set<Int> = emptySet(),
+    /** Set once two phones are browsing each other. */
+    val peerName: String? = null,
+    val peerOnline: Boolean = true,
 )
 
 /** The one transfer session. It outlives the screen, so rotating or leaving the app is safe. */
@@ -71,14 +77,18 @@ object Session {
     val state: StateFlow<SessionState> = mutable
     private var job: Job? = null
     private var cancelled = AtomicBoolean(false)
+    @Volatile private var lastBrowse = false
+    @Volatile private var browsing: BrowseLink? = null
     @Volatile private var lastPicked: List<Picked> = emptyList()
 
     /** Offers the same files again over a real hotspot, with a new code. */
-    fun switchToHotspot(context: Context) = host(context, lastPicked, hotspot = true)
+    fun switchToHotspot(context: Context) =
+        if (lastBrowse) hostBrowsing(context, hotspot = true) else host(context, lastPicked, hotspot = true)
 
     /** Opens the link and offers [picked]. An empty list means "receive from an iPhone". */
     fun host(context: Context, picked: List<Picked>, hotspot: Boolean = false) = launch(context, Phase.Preparing) { app, _ ->
         lastPicked = picked
+        lastBrowse = false
         val source = if (picked.isEmpty()) NoFiles else MediaSource(app, picked)
         val skipped = (source as? MediaSource)?.skipped.orEmpty()
         if (picked.isNotEmpty() && source.files.isEmpty()) {
@@ -154,6 +164,10 @@ object Session {
                 }
                 return@session
             }
+            if (invite.browse) {
+                browseAsGuest(app, stop, invite, wifi)
+                return@session
+            }
             val done = AtomicLong()
             val downloader = Downloader(invite.baseUrl, MediaSaver(app), wifi::open, stop::get)
             val files = firstList(downloader).filter { only.isEmpty() || it.id in only }
@@ -174,6 +188,95 @@ object Session {
             withContext(NonCancellable) { wifi.leave() }
         }
     }
+
+    /** Opens the link and lets the phone that scans the code browse this one, and the other way round. */
+    fun hostBrowsing(context: Context, hotspot: Boolean = false) = launch(context, Phase.Preparing) { app, stop ->
+        lastBrowse = true
+        val wifi: LinkHost = if (hotspot) HotspotHost(app) else WifiHost(app)
+        var server: ShareServer? = null
+        try {
+            val link = wifi.start()
+            val pair = BrowseLink(app, stop, mutable) { URL(it).openConnection() as HttpURLConnection }
+            val running = pair.server(asHost = true)
+            server = running
+            bind(running, link)
+            browsing = pair
+            mutable.update {
+                it.copy(
+                    phase = Phase.Hosting,
+                    invite = Invite(link.ssid, link.passphrase, link.address.hostAddress.orEmpty(), running.port,
+                        pair.token, link.kind, browse = true),
+                    is5GHz = link.is5GHz,
+                )
+            }
+            run(pair, running.port)
+        } finally {
+            browsing = null
+            server?.stop()
+            withContext(NonCancellable) { wifi.stop() }
+        }
+    }
+
+    private suspend fun browseAsGuest(app: Context, stop: AtomicBoolean, invite: Invite, wifi: WifiGuest) {
+        val pair = BrowseLink(app, stop, mutable, wifi::open)
+        val server = pair.server(asHost = false)
+        try {
+            pair.setHost(invite)
+            // Only the host's address gets an answer, so listening on every interface is safe,
+            // and it keeps working if this phone gets a new address after a drop.
+            withContext(Dispatchers.IO) { server.start(InetAddress.getByName("0.0.0.0")) }
+            var last: IOException? = null
+            for (attempt in 1..10) {
+                last = try { pair.checkIn(server.port); null } catch (e: IOException) { e }
+                if (last == null) break
+                delay(700)
+            }
+            if (last != null) throw IOException("Connected, but the other phone did not answer. Turn off any VPN and try again.", last)
+            browsing = pair
+            run(pair, server.port, guest = true)
+        } finally {
+            browsing = null
+            server.stop()
+        }
+    }
+
+    private suspend fun run(pair: BrowseLink, port: Int, guest: Boolean = false) {
+        try {
+            coroutineScope {
+                val work = launch {
+                    repeat(3) { launch(Dispatchers.IO) { pair.downloadLoop() } }
+                    launch(Dispatchers.IO) { pair.presenceLoop(port, guest) }
+                    launch {
+                        meter({ pair.sent.get() + pair.received.get() }) { speed ->
+                            copy(sentBytes = pair.sent.get(), receivedBytes = pair.received.get(), bytesPerSecond = speed)
+                        }
+                    }
+                }
+                pair.ended.await()
+                work.cancel()
+            }
+            mutable.update { it.copy(phase = Phase.Finished, bytesPerSecond = 0) }
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { pair.sayGoodbye(port) }
+        }
+    }
+
+    private fun link() = browsing ?: throw IOException("Not connected")
+    suspend fun theirFiles(): List<SharedFile> = withContext(Dispatchers.IO) { link().theirFiles() }
+    suspend fun myFiles(): List<SharedFile> = withContext(Dispatchers.IO) { link().source.files }
+    suspend fun theirThumbnail(id: Int): ByteArray? = withContext(Dispatchers.IO) { browsing?.theirThumbnail(id) }
+    suspend fun myThumbnail(id: Int): ByteArray? = withContext(Dispatchers.IO) { browsing?.source?.thumbnail(id) }
+
+    /** Copies files from the other phone to this one. */
+    fun download(files: List<SharedFile>) { browsing?.enqueue(files) }
+
+    /** Asks the other phone to copy these files from this one. Returns false if it did not answer. */
+    suspend fun send(files: List<SharedFile>): Boolean = withContext(Dispatchers.IO) {
+        try { link().offer(files); true } catch (e: IOException) { false }
+    }
+
+    fun cancelDownloads() { browsing?.cancelDownloads() }
+    fun retryDownloads() { browsing?.retryFailed() }
 
     private suspend fun firstList(downloader: Downloader): List<SharedFile> {
         var last: IOException? = null

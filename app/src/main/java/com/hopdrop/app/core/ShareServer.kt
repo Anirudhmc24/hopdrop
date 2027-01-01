@@ -26,7 +26,15 @@ class ShareServer(
     private val token: String,
     private val deviceName: String,
     private val listener: Listener,
+    /** Who may see or fetch anything, on top of knowing the token. */
+    private val mayRead: (InetAddress) -> Boolean = { true },
+    /** Answers the other phone's check-ins with this phone's name, or null to turn it away. */
+    private val onHello: ((Hello) -> String?)? = null,
+    /** The other phone asks this one to download these files from it. */
+    private val onOffer: ((List<Int>) -> Unit)? = null,
 ) {
+    data class Hello(val from: InetAddress, val port: Int, val token: String, val name: String, val leaving: Boolean)
+
     interface Listener {
         fun onPageOpened() {}
         fun onBytesSent(count: Int) {}
@@ -66,7 +74,10 @@ class ShareServer(
         pool.shutdownNow()
     }
 
-    private class Request(val method: String, val path: String, val query: String, val headers: Map<String, String>)
+    private class Request(val method: String, val path: String, val query: String, val headers: Map<String, String>) {
+        fun param(name: String): String? = query.split('&')
+            .firstOrNull { it.startsWith("$name=") }?.let { Protocol.decode(it.substringAfter('=')) }
+    }
 
     private fun serve(socket: Socket) {
         try {
@@ -76,7 +87,7 @@ class ShareServer(
             val output = BufferedOutputStream(socket.getOutputStream(), 16 * 1024)
             while (running) {
                 val request = readRequest(input) ?: break
-                val keepOpen = handle(request, input, output)
+                val keepOpen = handle(request, socket.inetAddress, input, output)
                 output.flush()
                 if (!keepOpen || request.headers["connection"].equals("close", ignoreCase = true)) break
             }
@@ -116,19 +127,22 @@ class ShareServer(
     }
 
     /** Returns true if the connection can be reused. */
-    private fun handle(r: Request, input: InputStream, out: OutputStream): Boolean {
+    private fun handle(r: Request, from: InetAddress, input: InputStream, out: OutputStream): Boolean {
         val segments = r.path.trim('/').split('/')
         if (segments[0] != token) {
             text(out, r, "404 Not Found", "Not found")
             return false
         }
         val action = segments.getOrElse(1) { "" }
+        if (action == "hello" && onHello != null) return hello(r, from, out)
+        if (!mayRead(from)) return notFound(r, out)
         if (action == "up") return if (r.method == "PUT") upload(r, input, out) else notFound(r, out)
         if (r.method != "GET" && r.method != "HEAD") {
             text(out, r, "405 Method Not Allowed", "Not allowed")
             return false
         }
-        val file = segments.getOrNull(2)?.toIntOrNull()?.let { id -> source.files.find { it.id == id } }
+        val id = segments.getOrNull(2)?.toIntOrNull()
+        val file = if (id != null && action in listOf("f", "sum", "stat")) source.find(id) else null
         when (action) {
             "" -> {
                 bytes(out, r, "text/html; charset=utf-8",
@@ -139,12 +153,35 @@ class ShareServer(
             "zip" -> { zip(r, out); return false }
             "f" -> if (file != null) sendFile(r, file, out) else return notFound(r, out)
             "sum" -> if (file != null) text(out, r, "200 OK", checksum(file)) else return notFound(r, out)
+            "stat" -> {
+                if (file == null) return notFound(r, out)
+                checksums.remove(file.id) // The photo may have been edited since last time.
+                bytes(out, r, "text/plain; charset=utf-8", Protocol.encodeList(listOf(file)).toByteArray())
+            }
+            "offer" -> {
+                if (onOffer == null) return notFound(r, out)
+                onOffer.invoke(r.param("ids").orEmpty().split(',').mapNotNull { it.toIntOrNull() })
+                text(out, r, "200 OK", "ok")
+            }
             "t" -> {
-                val image = file?.let { source.thumbnail(it.id) } ?: return notFound(r, out)
+                val image = id?.let { source.thumbnail(it) } ?: return notFound(r, out)
                 bytes(out, r, "image/jpeg", image)
             }
             else -> return notFound(r, out)
         }
+        return true
+    }
+
+    private fun hello(r: Request, from: InetAddress, out: OutputStream): Boolean {
+        val port = r.param("port")?.toIntOrNull()?.takeIf { it in 1..65535 }
+        val theirToken = r.param("token")?.takeIf { Regex("[a-z0-9]{8,64}").matches(it) }
+        if (port == null || theirToken == null) return notFound(r, out)
+        val name = onHello?.invoke(Hello(from, port, theirToken, r.param("name").orEmpty().take(60), r.param("bye") == "1"))
+        if (name == null) {
+            text(out, r, "409 Conflict", "Busy")
+            return false
+        }
+        text(out, r, "200 OK", name)
         return true
     }
 
@@ -248,8 +285,7 @@ class ShareServer(
             text(out, r, "411 Length Required", "Size missing")
             return false
         }
-        val name = Protocol.safeName(Protocol.decode(r.query.split('&')
-            .firstOrNull { it.startsWith("name=") }?.removePrefix("name=") ?: "file"))
+        val name = Protocol.safeName(r.param("name") ?: "file")
         val mime = r.headers["content-type"]?.substringBefore(';')?.ifBlank { null } ?: "application/octet-stream"
         listener.onUploadStarted(name, size)
         val pending = try {

@@ -12,26 +12,37 @@ log() { $1 logcat -d -s HopdropTest:I | grep HopdropTest | sed 's/.*HopdropTest:
 round() {
   $A shell am force-stop com.hopdrop.app; $B shell am force-stop com.hopdrop.app; sleep 2
   $A logcat -c; $B logcat -c
-  $A shell am start -n com.hopdrop.app/.TestActivity --ez hotspot $2 >/dev/null
+  $A shell am start -n com.hopdrop.app/.TestActivity --ez hotspot $2 --ez browse ${3:-false} >/dev/null
   local q=""; for i in $(seq 1 40); do q=$(log "$A" 3 | grep -o 'QR\[hopdrop[^]]*' | tail -1 | cut -c4-); [ -n "$q" ] && break; sleep 1; done
   say "$1-host" "$(log "$A")"
   if [ -z "$q" ]; then say "$1-host-system" "$($A logcat -d | grep -iE 'hopdrop|LocalOnly|SoftAp|WifiP2p|AndroidRuntime' | tail -14)"; return; fi
-  $B shell "am start -n com.hopdrop.app/.TestActivity --es invite '$q'" >/dev/null
+  $B shell "am start -n com.hopdrop.app/.TestActivity --ez browse ${3:-false} --es invite '$q'" >/dev/null
   for i in $(seq 1 60); do
     # Approve Android's own "Connect" prompt when it shows up.
     if [ $2 = true ] || [ $i -gt 22 ]; then
       $B shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; X=$($B shell cat /sdcard/u.xml | tr '>' '\n')
       b=$(echo "$X" | grep -iE 'text="(connect)"' | grep -o 'bounds="[^"]*"' | head -1 | grep -o '[0-9]*' | tr '\n' ' ')
-      set -- "$1" "$2" $b; [ $# -eq 6 ] && $B shell input tap $((($3+$5)/2)) $((($4+$6)/2))
-      set -- "$1" "$2"
+      tapbox $b
     fi
-    log "$B" 1 | grep -qE '^(Finished|Failed)' && break; sleep 1
+    log "$B" 1 | grep -qE '^(Finished|Failed|Connected got=3/3)' && [ $i -gt 3 ] && break; sleep 1
   done
   say "$1-guest" "$(log "$B" 12)"
   say "$1-guest-screen" "$(echo "$X" | grep -o 'text="[^"]*"' | grep -v '""')"
+  if [ -n "$AFTER" ]; then
+    sleep 4; say "$1-host-after" "$(log "$A" 6)"
+    $B shell am start -n com.hopdrop.app/.ui.MainActivity >/dev/null; sleep 6; say "$1-guest-browse-screen" "$(ui "$B")"
+    $B shell input tap 160 560; sleep 2; say "$1-guest-selected" "$(ui "$B" | head -12)"
+    $A shell am start -n com.hopdrop.app/.ui.MainActivity >/dev/null; sleep 5; say "$1-host-browse-screen" "$(ui "$A")"
+    $B shell am force-stop com.hopdrop.app; sleep 14; say "$1-host-after-guest-killed" "$(log "$A" 2)"
+  fi
   say "$1-guest-system" "$($B logcat -d | grep -iE 'WifiP2p|WifiNetworkFactory|p2p_supp' | tail -12 | cut -c20-170)"
   for d in "$A" "$B"; do say "$1-crash" "$($d logcat -d -b crash | tail -8)"; $d shell am force-stop com.hopdrop.app; done
   sleep 5
 }
+tapbox() { [ $# -eq 4 ] && $B shell input tap $((($1+$3)/2)) $((($2+$4)/2)); }
+ui() { $1 shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; $1 shell cat /sdcard/u.xml | grep -oE '(text|content-desc)="[^"]+"'; }
+AFTER=""
 round direct false
-round hotspot true
+for m in false true; do
+  AFTER=yes; round browse-$([ $m = true ] && echo hotspot || echo direct) $m true
+done

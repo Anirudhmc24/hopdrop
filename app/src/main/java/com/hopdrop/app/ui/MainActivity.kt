@@ -18,7 +18,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val state by Session.state.collectAsState()
             LaunchedEffect(state.phase) {
-                val busy = state.phase == Phase.Hosting || state.phase == Phase.Receiving
+                val busy = state.phase == Phase.Hosting || state.phase == Phase.Receiving ||
+                    state.phase == Phase.Connected
                 if (busy) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }

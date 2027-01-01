@@ -44,7 +44,7 @@ object Gallery {
         context.contentResolver.query(
             MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL),
             columns,
-            "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN ($image, $video)",
+            "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN ($image, $video) AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
             null,
             "${MediaStore.MediaColumns.DATE_ADDED} DESC",
         )?.use { c ->
@@ -77,8 +77,8 @@ object Gallery {
 }
 
 /** Reads the chosen files exactly as they are stored. */
-class MediaSource(private val context: Context, picked: List<Picked>) : FileSource {
-    private val resolver = context.contentResolver
+class MediaSource(context: Context, picked: List<Picked>) : FileSource {
+    private val originals = Originals(context)
     private val byId = HashMap<Int, Picked>()
 
     /** Files that could not be read, such as cloud files that are not on this phone. */
@@ -89,7 +89,7 @@ class MediaSource(private val context: Context, picked: List<Picked>) : FileSour
         val ready = ArrayList<SharedFile>()
         picked.forEachIndexed { id, p ->
             val size = try {
-                descriptor(p).use { it.statSize }
+                originals.descriptor(p).use { it.statSize }
             } catch (e: IOException) {
                 -1L
             } catch (e: SecurityException) {
@@ -105,7 +105,51 @@ class MediaSource(private val context: Context, picked: List<Picked>) : FileSour
         files = ready
     }
 
-    private fun descriptor(p: Picked): ParcelFileDescriptor {
+    override fun open(id: Int, offset: Long): InputStream =
+        originals.open(byId[id] ?: throw IOException("No such file"), offset)
+
+    override fun thumbnail(id: Int): ByteArray? = byId[id]?.let { originals.thumbnail(it.uri) }
+}
+
+/** Every photo and video this phone's owner has allowed Hopdrop to see. */
+class GallerySource(private val context: Context) : FileSource {
+    private val originals = Originals(context)
+    @Volatile private var items: Map<Int, GalleryItem> = emptyMap()
+
+    /** Looks again each time, so new photos show up after a refresh. */
+    override val files: List<SharedFile>
+        get() {
+            val found = Gallery.load(context).filter { ContentUris.parseId(it.uri) <= Int.MAX_VALUE }
+                .associateBy { ContentUris.parseId(it.uri).toInt() }
+            items = found
+            return found.map { (id, item) -> SharedFile(id, item.name, item.mime, item.size, item.durationMs) }
+        }
+
+    override fun find(id: Int): SharedFile? {
+        val item = items[id] ?: return null
+        return try {
+            val size = originals.descriptor(item.picked()).use { it.statSize }
+            if (size < 0) null else SharedFile(id, item.name, item.mime, size, item.durationMs)
+        } catch (e: IOException) {
+            null
+        } catch (e: SecurityException) {
+            null
+        }
+    }
+
+    override fun open(id: Int, offset: Long): InputStream =
+        originals.open(items[id]?.picked() ?: throw IOException("No such file"), offset)
+
+    override fun thumbnail(id: Int): ByteArray? = items[id]?.let { originals.thumbnail(it.uri) }
+
+    private fun GalleryItem.picked() = Picked(uri, name, mime, fromGallery = true)
+}
+
+/** Opens files without letting Android change them on the way. */
+internal class Originals(private val context: Context) {
+    private val resolver = context.contentResolver
+
+    fun descriptor(p: Picked): ParcelFileDescriptor {
         if (p.fromGallery && context.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -130,8 +174,7 @@ class MediaSource(private val context: Context, picked: List<Picked>) : FileSour
         return file?.parcelFileDescriptor ?: throw IOException("Could not open the file")
     }
 
-    override fun open(id: Int, offset: Long): InputStream {
-        val picked = byId[id] ?: throw IOException("No such file")
+    fun open(picked: Picked, offset: Long): InputStream {
         val stream = ParcelFileDescriptor.AutoCloseInputStream(descriptor(picked))
         try {
             stream.channel.position(offset)
@@ -142,10 +185,9 @@ class MediaSource(private val context: Context, picked: List<Picked>) : FileSour
         return stream
     }
 
-    override fun thumbnail(id: Int): ByteArray? {
-        val picked = byId[id] ?: return null
+    fun thumbnail(uri: Uri): ByteArray? {
         return try {
-            val bitmap = resolver.loadThumbnail(picked.uri, Size(160, 160), null)
+            val bitmap = resolver.loadThumbnail(uri, Size(256, 256), null)
             ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
         } catch (e: IOException) {
             null

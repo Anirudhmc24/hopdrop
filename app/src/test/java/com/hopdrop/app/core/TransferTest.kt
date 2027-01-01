@@ -184,4 +184,31 @@ class TransferTest {
         assertNull(Invite.parse("https://example.com"))
         assertNull(Invite.parse(i.copy(host = "8.8.8.8").toQr()))
     }
+
+    @Test fun twoPhonesPairAndOnlyThePairedOneMayRead() {
+        var paired = false
+        var offered = emptyList<Int>()
+        val s = ShareServer(Source(), Memory(), token, "Host", object : ShareServer.Listener {},
+            mayRead = { paired },
+            onHello = { h -> if (h.token == "busyphone1") null else { paired = true; "Host of ${h.name}:${h.port}" } },
+            onOffer = { offered = it })
+        s.start(InetAddress.getByName("127.0.0.1"))
+        server = s
+        val base = "http://127.0.0.1:${s.port}/$token"
+        assertEquals(404, connect("$base/list").responseCode)
+        assertEquals(409, connect("$base/hello?port=5&token=busyphone1&name=x").responseCode)
+        assertEquals(404, connect("$base/hello?port=5&token=BAD&name=x").responseCode)
+        assertEquals(404, connect("$base/f/0").responseCode)
+        val store = Memory()
+        val d = downloader(base, store)
+        assertEquals("Host of My Phone:5", d.getText("hello?port=5&token=goodphone1&name=My%20Phone", 2_000))
+        assertEquals(20_000_000L, d.stat(1).size)
+        d.getText("offer?ids=3,1", 2_000)
+        assertEquals(listOf(3, 1), offered)
+        try { d.stat(99); fail() } catch (e: GoneException) {}
+        val film = SharedFile(7, "a\tb.mp4", "video/mp4", 5, 61_000)
+        assertEquals(listOf(film), Protocol.decodeList(Protocol.encodeList(listOf(film))))
+        val invite = Invite("DIRECT-ab-Hopdrop", "passw0rd1234", "192.168.49.1", 8080, token, LinkKind.Direct5, browse = true)
+        assertEquals(invite, Invite.parse(invite.toQr()))
+    }
 }

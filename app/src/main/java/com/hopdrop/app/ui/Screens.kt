@@ -52,7 +52,9 @@ import com.hopdrop.app.media.Picked
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
-private data class Notice(val text: String, val button: String, val action: () -> Unit)
+private data class Notice(val text: String, val button: String, val canCancel: Boolean = false, val action: () -> Unit)
+
+private const val SHARING = "While connected, both phones can see and download the photos and videos that each one has allowed Hopdrop to use."
 
 @Composable
 fun HopdropApp(state: SessionState) {
@@ -62,13 +64,31 @@ fun HopdropApp(state: SessionState) {
     var notice by remember { mutableStateOf<Notice?>(null) }
     var afterPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
 
+    // Carry on even if photos are refused. That phone can still download from the other one.
+    val askGallery = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val next = afterPermission
+        afterPermission = null
+        next?.invoke()
+    }
+
+    fun withGallery(action: () -> Unit) {
+        if (Permissions.hasGallery(context)) action() else {
+            afterPermission = action
+            askGallery.launch(Permissions.gallery)
+        }
+    }
+
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         val text = result.contents
         if (text != null) {
             val invite = Invite.parse(text)
-            if (invite != null) Session.receive(context, invite)
+            if (invite != null && invite.browse) {
+                notice = Notice("Connect to this phone? $SHARING", "Connect", canCancel = true) {
+                    withGallery { Session.receive(context, invite) }
+                }
+            } else if (invite != null) Session.receive(context, invite)
             else notice = Notice(if (text.startsWith("WIFI:") || text.startsWith("http://")) {
-                "That code is for iPhones. On the other phone, open the Android tab and scan the code there."
+                "That code is for iPhones. On the other phone, tap Connect two Android phones and scan that code."
             } else if (Invite.looksLikeHopdrop(text)) {
                 "The phones have different versions of Hopdrop. Install the same version on both. The version is at the bottom of the first screen."
             } else "That is not a Hopdrop code. It says: ${text.take(60)}", "OK") {}
@@ -115,6 +135,7 @@ fun HopdropApp(state: SessionState) {
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when {
+            state.phase == Phase.Connected -> BrowseScreen(state)
             state.phase != Phase.Idle -> LiveScreen(state, forIphone)
             picking -> PickerScreen(
                 onBack = { picking = false },
@@ -127,6 +148,7 @@ fun HopdropApp(state: SessionState) {
                 },
             )
             else -> HomeScreen(
+                onConnect = { withWifi { withGallery { Session.hostBrowsing(context) } } },
                 onSend = { picking = true },
                 onReceive = {
                     withWifi {
@@ -148,6 +170,7 @@ fun HopdropApp(state: SessionState) {
             onDismissRequest = { notice = null },
             text = { Text(n.text) },
             confirmButton = { TextButton(onClick = { notice = null; n.action() }) { Text(n.button) } },
+            dismissButton = { if (n.canCancel) TextButton(onClick = { notice = null }) { Text("Cancel") } },
         )
     }
 }
@@ -156,7 +179,7 @@ internal fun Context.openAppSettings() = startActivity(
     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
 
 @Composable
-private fun HomeScreen(onSend: () -> Unit, onReceive: () -> Unit, onFromIphone: () -> Unit) {
+private fun HomeScreen(onConnect: () -> Unit, onSend: () -> Unit, onReceive: () -> Unit, onFromIphone: () -> Unit) {
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -169,11 +192,14 @@ private fun HomeScreen(onSend: () -> Unit, onReceive: () -> Unit, onFromIphone: 
             style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(24.dp))
-        Button(onSend, Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
-            Text("Send photos, videos or files", style = MaterialTheme.typography.titleMedium)
+        Button(onConnect, Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
+            Text("Connect two Android phones", style = MaterialTheme.typography.titleMedium)
         }
         FilledTonalButton(onReceive, Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
-            Text("Receive from Android", style = MaterialTheme.typography.titleMedium)
+            Text("Scan a code", style = MaterialTheme.typography.titleMedium)
+        }
+        OutlinedButton(onSend, Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
+            Text("Send only what I choose", style = MaterialTheme.typography.titleMedium)
         }
         OutlinedButton(onFromIphone, Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
             Text("Receive from iPhone", style = MaterialTheme.typography.titleMedium)
@@ -197,7 +223,7 @@ private fun LiveScreen(state: SessionState, forIphone: Boolean) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         when (state.phase) {
-            Phase.Idle -> Unit
+            Phase.Idle, Phase.Connected -> Unit
             Phase.Preparing -> Waiting("Creating a private Wi-Fi link")
             Phase.Joining -> Waiting("Joining the other phone. This can take up to a minute. If Android asks, tap Connect.")
             Phase.Hosting -> Hosting(state, forIphone)
@@ -256,6 +282,13 @@ private fun Waiting(text: String) {
 @Composable
 private fun Hosting(state: SessionState, forIphone: Boolean) {
     val invite = state.invite ?: return
+    if (invite.browse) {
+        Title("Connect the other phone", SHARING)
+        Step("On the other phone, open Hopdrop, tap Scan a code and scan this")
+        QrCode(invite.toQr(), "Hopdrop code")
+        LinkHelp(state, invite)
+        return
+    }
     val receiveOnly = state.offered == 0
     var iphone by remember { mutableStateOf(forIphone) }
     var joined by remember { mutableStateOf(false) }
@@ -293,10 +326,23 @@ private fun Hosting(state: SessionState, forIphone: Boolean) {
             TextButton(onClick = { joined = false }) { Text("Show the Wi-Fi code again") }
         }
     } else {
-        Step("On the other phone, open Hopdrop, tap Receive from Android and scan")
+        Step("On the other phone, open Hopdrop, tap Scan a code and scan this")
         QrCode(invite.toQr(), "Hopdrop code")
         Text("The normal camera app cannot open this code. For a phone without Hopdrop, use the iPhone tab.", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+    LinkHelp(state, invite)
+    if (state.sentBytes > 0) {
+        Stat("Sent", "${state.sentFiles} of ${state.offered} files, ${BrowserPage.formatSize(state.sentBytes)}")
+    }
+    if (state.receivedBytes > 0) Stat("Received", "${count(state.receivedFiles)}, ${BrowserPage.formatSize(state.receivedBytes)}")
+    if (state.bytesPerSecond > 0) Stat("Speed", speed(state.bytesPerSecond))
+    if (state.skipped.isNotEmpty()) Problem("Could not open these, so they are not included:", state.skipped)
+    if (state.failed.isNotEmpty()) Problem("These did not finish. Send them again from the iPhone:", state.failed)
+}
+
+/** Says how the phones are linked, and offers the hotspot when they cannot find each other. */
+@Composable
+private fun LinkHelp(state: SessionState, invite: Invite) {
     if (invite.kind == LinkKind.Hotspot) {
         Text("Hotspot mode is on: ${invite.ssid}. It is easier to find but can be slower for large videos.", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
     } else if (state.sentBytes == 0L && state.receivedBytes == 0L) {
@@ -308,13 +354,6 @@ private fun Hosting(state: SessionState, forIphone: Boolean) {
     if (!state.is5GHz && invite.kind != LinkKind.Hotspot) {
         Text("This link uses the slower 2.4 GHz band, so large videos will take longer.", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    if (state.sentBytes > 0) {
-        Stat("Sent", "${state.sentFiles} of ${state.offered} files, ${BrowserPage.formatSize(state.sentBytes)}")
-    }
-    if (state.receivedBytes > 0) Stat("Received", "${count(state.receivedFiles)}, ${BrowserPage.formatSize(state.receivedBytes)}")
-    if (state.bytesPerSecond > 0) Stat("Speed", speed(state.bytesPerSecond))
-    if (state.skipped.isNotEmpty()) Problem("Could not open these, so they are not included:", state.skipped)
-    if (state.failed.isNotEmpty()) Problem("These did not finish. Send them again from the iPhone:", state.failed)
 }
 
 @Composable
@@ -331,6 +370,10 @@ private fun Receiving(state: SessionState) {
 
 @Composable
 private fun Finished(state: SessionState) {
+    if (state.peerName != null) {
+        Title("Disconnected", "${state.peerName} ended the connection. Files that already arrived are in Pictures/Hopdrop and Movies/Hopdrop.")
+        return
+    }
     if (state.failed.isEmpty()) {
         Title("All ${count(state.receivedFiles)} arrived", "Each one was checked and matches the original exactly.")
     } else {
@@ -360,8 +403,8 @@ private fun Problem(intro: String, names: List<String>) {
     Text(intro + "\n" + names.take(5).joinToString("\n") + more, Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.error)
 }
 
-private fun count(files: Int) = if (files == 1) "1 file" else "$files files"
-private fun speed(bytes: Long) = "%.1f MB/s".format(bytes / 1e6)
+internal fun count(files: Int) = if (files == 1) "1 file" else "$files files"
+internal fun speed(bytes: Long) = "%.1f MB/s".format(bytes / 1e6)
 private fun timeLeft(seconds: Long) = when {
     seconds < 60 -> "${seconds + 1} sec"
     seconds < 3600 -> "${seconds / 60} min ${seconds % 60} sec"

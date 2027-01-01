@@ -13,6 +13,11 @@ class Downloader(
     private val giveUpAfterMs: Long = 60_000,
     private val retryDelayMs: Long = 1_000,
 ) {
+    /** Fresh details with the exact size, which a phone's photo index can get wrong. */
+    fun stat(id: Int): SharedFile = retrying { Protocol.decodeList(getText("stat/$id", 15_000)).single() }
+
+    fun thumbnail(id: Int): ByteArray = request("t/$id", 15_000)
+
     fun list(): List<SharedFile> = Protocol.decodeList(getText("list", 15_000))
 
     /**
@@ -59,6 +64,7 @@ class Downloader(
                 connection.setRequestProperty("Accept-Encoding", "identity")
                 connection.setRequestProperty("Range", "bytes=$position-")
                 val code = connection.responseCode
+                if (code == 404) throw GoneException("${file.name} is no longer on the other phone")
                 if (code != 206) throw IOException("Unexpected reply $code")
                 if (connection.getHeaderField("Content-Range") != "bytes $position-${file.size - 1}/${file.size}") {
                     throw IOException("Unexpected range")
@@ -105,6 +111,7 @@ class Downloader(
     }
 
     private fun pauseOrGiveUp(since: Long, cause: IOException) {
+        if (cause is GoneException) throw cause
         if ((System.nanoTime() - since) / 1_000_000 > giveUpAfterMs) throw IOException("Lost the other phone", cause)
         try {
             Thread.sleep(retryDelayMs)
@@ -113,11 +120,14 @@ class Downloader(
         }
     }
 
-    private fun getText(path: String, timeoutMs: Int): String {
+    fun getText(path: String, timeoutMs: Int): String = request(path, timeoutMs).toString(Charsets.UTF_8)
+
+    private fun request(path: String, timeoutMs: Int): ByteArray {
         val connection = connect("$baseUrl/$path")
         connection.connectTimeout = 5_000
         connection.readTimeout = timeoutMs
+        if (connection.responseCode == 404) throw GoneException("Not available on the other phone")
         if (connection.responseCode != 200) throw IOException("Unexpected reply ${connection.responseCode}")
-        return connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+        return connection.inputStream.use { it.readBytes() }
     }
 }
