@@ -22,23 +22,29 @@ import java.net.NetworkInterface
 class HotspotHost(private val context: Context) : LinkHost {
     @Volatile private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
     @Volatile private var stopped = false
+    private var refused = false
 
-    /** Right after another link closes, Android can start a hotspot with no address. A second try fixes it. */
+    /**
+     * For a few seconds after a direct link closes, Android may refuse to start a
+     * hotspot, or start one with no address. Waiting and trying again fixes both.
+     */
     override suspend fun start(): Link {
-        repeat(2) {
+        delay(1_500)
+        repeat(4) { attempt ->
             tryStart()?.let { link -> return link }
             reservation?.close()
             reservation = null
-            delay(3_000)
+            delay(2_000L * (attempt + 1))
         }
-        throw IOException("The hotspot started without an address (${interfaceNames()}). Switch Wi-Fi off and on, then try again.")
+        throw IOException(if (refused) "Could not turn on the hotspot. If your normal hotspot is on, turn it off. Then switch Wi-Fi off and on and try again."
+        else "The hotspot started without an address (${interfaceNames()}). Switch Wi-Fi off and on, then try again.")
     }
 
     private suspend fun tryStart(): Link? {
         val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
         val before = addresses()
-        val started = CompletableDeferred<WifiManager.LocalOnlyHotspotReservation>()
-        wifi.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
+        val started = CompletableDeferred<WifiManager.LocalOnlyHotspotReservation?>()
+        val callback = object : WifiManager.LocalOnlyHotspotCallback() {
             override fun onStarted(r: WifiManager.LocalOnlyHotspotReservation) {
                 reservation = r
                 if (stopped) r.close()
@@ -46,12 +52,17 @@ class HotspotHost(private val context: Context) : LinkHost {
             }
 
             override fun onFailed(reason: Int) {
-                started.completeExceptionally(IOException(
-                    "Could not turn on the hotspot. If your normal hotspot is on, turn it off and try again."))
+                started.complete(null)
             }
-        }, Handler(context.mainLooper))
+        }
+        try {
+            wifi.startLocalOnlyHotspot(callback, Handler(context.mainLooper))
+        } catch (e: IllegalStateException) {
+            started.complete(null) // An earlier request has not been cleared yet.
+        }
         val active = withTimeoutOrNull(20_000) { started.await() }
-            ?: throw IOException("The hotspot took too long to start. Please try again.")
+        refused = active == null
+        if (active == null) return null
         val (name, password) = credentials(active)
         val address = withTimeoutOrNull(15_000) { newAddress(before) } ?: return null
         return Link(name, password, address, is5GHz = false, kind = LinkKind.Hotspot)
