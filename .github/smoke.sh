@@ -1,6 +1,10 @@
 #!/bin/bash
 # Sends a 30 MB file between two emulators, over Wi-Fi Direct and then over a hotspot.
-say() { echo "::notice title=$1::$(echo "$2" | tr '\n' '~' | cut -c1-1500)"; }
+say() { case $1 in *crash) [ -z "$2" ] && return;; esac; printf '## %s
+%s
+' "$1" "$2" | cut -c1-600 >> /tmp/report; }
+flush() { echo "::notice title=$1::$(head -c 14000 /tmp/report | tr '
+' '~')"; : > /tmp/report; }
 A="adb -s emulator-5554"; B="adb -s emulator-5556"; APK=app/build/outputs/apk/debug/app-debug.apk
 $ANDROID_HOME/emulator/emulator -avd test -port 5556 -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -read-only >/tmp/second.log 2>&1 &
 timeout 300 $B wait-for-device
@@ -40,9 +44,9 @@ round() {
   sleep 5
 }
 tapbox() { [ $# -eq 4 ] && $B shell input tap $((($1+$3)/2)) $((($2+$4)/2)); }
-ui() { $1 shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; $1 shell cat /sdcard/u.xml | grep -oE '(text|content-desc)="[^"]+"'; }
+ui() { $1 shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; $1 shell cat /sdcard/u.xml | grep -oE '(text|content-desc)="[^"]+"' | cut -d'"' -f2; }
 AFTER=""
-round direct false
+round direct false; flush one-way
 for m in false true; do
-  AFTER=yes; round browse-$([ $m = true ] && echo hotspot || echo direct) $m true
+  AFTER=yes; round browse-$([ $m = true ] && echo hotspot || echo direct) $m true; flush browse-$m
 done
